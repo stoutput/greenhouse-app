@@ -32,7 +32,7 @@ void main() {
         final client = GreenhouseClient(
           httpClient: MockClient((request) async {
             requests.add(request);
-            if (request.url.path.endsWith('/mobile/info')) {
+            if (request.url.path == '/auth/v1/mobile/info') {
               return jsonResponse({
                 'service': 'greenhouse',
                 'version': 1,
@@ -64,7 +64,7 @@ void main() {
             verifications++;
             expect(
               url.toString(),
-              'https://garden.example/api/v1/mobile/challenge',
+              'https://garden.example/auth/v1/mobile/challenge',
             );
             expect(requests.where((r) => r.method == 'POST'), isEmpty);
             return 'single-use-token';
@@ -72,6 +72,16 @@ void main() {
         );
         expect(identity.email, 'a@example.test');
         expect(verifications, enabled == true ? 1 : 0);
+        expect(requests.map((request) => request.url.path), [
+          '/auth/v1/mobile/info',
+          '/auth/v1/mobile/info',
+          '/auth/v1/mobile/login',
+        ]);
+        expect(requests.every((request) => !request.followRedirects), isTrue);
+        expect(
+          requests.every((request) => request.headers['authorization'] == null),
+          isTrue,
+        );
         final body = jsonDecode(requests.last.body) as Map;
         if (enabled == true) {
           expect(body['cf-turnstile-response'], 'single-use-token');
@@ -81,6 +91,90 @@ void main() {
       },
     );
   }
+
+  for (final status in [404, 200]) {
+    test(
+      'discovers a legacy server when the current info route returns $status',
+      () async {
+        final requests = <http.Request>[];
+        final client = GreenhouseClient(
+          httpClient: MockClient((request) async {
+            requests.add(request);
+            return switch (request.url.path) {
+              '/auth/v1/mobile/info' => http.Response(
+                '<html>GreenHouse</html>',
+                status,
+                headers: {'content-type': 'text/html; charset=utf-8'},
+              ),
+              '/api/v1/mobile/info' => jsonResponse({
+                'service': 'greenhouse',
+                'version': 1,
+                'name': 'Garden',
+                'setupRequired': false,
+                'turnstileRequired': true,
+              }),
+              '/api/v1/mobile/login' => jsonResponse({
+                'token': 'session-token',
+                'owner': {
+                  'id': 'member',
+                  'email': 'a@example.test',
+                  'householdId': 'household',
+                  'role': 'owner',
+                },
+              }),
+              _ => throw StateError('Unexpected request: ${request.url.path}'),
+            };
+          }),
+        );
+        addTearDown(client.dispose);
+        await client.connect('https://garden.example');
+        await client.signIn(
+          'a@example.test',
+          'password',
+          verifyChallenge: (url) async {
+            expect(url.path, '/api/v1/mobile/challenge');
+            return 'legacy-token';
+          },
+        );
+        expect(requests.map((r) => '${r.method} ${r.url.path}'), [
+          'GET /auth/v1/mobile/info',
+          'GET /api/v1/mobile/info',
+          'GET /auth/v1/mobile/info',
+          'GET /api/v1/mobile/info',
+          'POST /api/v1/mobile/login',
+        ]);
+        expect(
+          requests
+              .take(4)
+              .every(
+                (r) => r.body.isEmpty && r.headers['authorization'] == null,
+              ),
+          isTrue,
+        );
+      },
+    );
+  }
+
+  test(
+    'a denied discovery request does not fall back to the legacy API',
+    () async {
+      final paths = <String>[];
+      final client = GreenhouseClient(
+        httpClient: MockClient((request) async {
+          paths.add(request.url.path);
+          return http.Response('{}', 403);
+        }),
+      );
+      addTearDown(client.dispose);
+      await expectLater(
+        client.connect('https://garden.example'),
+        throwsA(
+          isA<GreenhouseException>().having((e) => e.statusCode, 'status', 403),
+        ),
+      );
+      expect(paths, ['/auth/v1/mobile/info']);
+    },
+  );
 
   for (final outcome in [
     'cancel',
@@ -132,17 +226,33 @@ void main() {
   }
 
   test(
-    'failed password attempts acquire a fresh challenge token on retry',
+    'an MFA retry uses a fresh challenge and submits the supplied code',
     () async {
-      final tokens = <String>[];
+      final attempts = <Map>[];
       final client = GreenhouseClient(
         httpClient: MockClient((request) async {
           if (request.method == 'POST') {
-            tokens.add(
-              (jsonDecode(request.body) as Map)['cf-turnstile-response']
-                  as String,
-            );
-            return http.Response('{}', 401);
+            expect(request.url.path, '/auth/v1/mobile/login');
+            attempts.add(jsonDecode(request.body) as Map);
+            return attempts.length == 1
+                ? http.Response(
+                    jsonEncode({
+                      'error': {
+                        'code': 'INTERACTION_REQUIRED',
+                        'message': 'Enter an authenticator or recovery code',
+                      },
+                    }),
+                    409,
+                  )
+                : jsonResponse({
+                    'token': 'session-token',
+                    'owner': {
+                      'id': 'member',
+                      'email': 'a@example.test',
+                      'householdId': 'household',
+                      'role': 'owner',
+                    },
+                  });
           }
           return jsonResponse({
             'service': 'greenhouse',
@@ -156,17 +266,29 @@ void main() {
       addTearDown(client.dispose);
       await client.connect('https://garden.example');
       var attempt = 0;
-      for (var i = 0; i < 2; i++) {
-        await expectLater(
-          client.signIn(
-            'a@example.test',
-            'bad-password',
-            verifyChallenge: (_) async => 'token-${++attempt}',
+      Future<String> verify(Uri _) async => 'token-${++attempt}';
+      await expectLater(
+        client.signIn('a@example.test', 'password', verifyChallenge: verify),
+        throwsA(
+          isA<GreenhouseException>().having(
+            (e) => e.code,
+            'code',
+            'INTERACTION_REQUIRED',
           ),
-          throwsA(isA<GreenhouseException>()),
-        );
-      }
-      expect(tokens, ['token-1', 'token-2']);
+        ),
+      );
+      await client.signIn(
+        'a@example.test',
+        'password',
+        verifyChallenge: verify,
+        mfaCode: '123456',
+      );
+      expect(attempts.map((body) => body['cf-turnstile-response']), [
+        'token-1',
+        'token-2',
+      ]);
+      expect(attempts.first, isNot(contains('mfaCode')));
+      expect(attempts.last['mfaCode'], '123456');
     },
   );
 }

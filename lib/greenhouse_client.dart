@@ -35,12 +35,16 @@ class GreenhouseException implements Exception {
   const GreenhouseException(
     this.message, {
     this.statusCode,
+    this.code,
+    this.contentType,
     this.cause,
     this.details,
   });
 
   final String message;
   final int? statusCode;
+  final String? code;
+  final String? contentType;
   final Object? cause;
   final Json? details;
 
@@ -148,6 +152,8 @@ class GreenhouseClient {
   static const _biometricOriginKey = 'greenhouse.biometric_origin';
   static const _biometricScopeKey = 'greenhouse.biometric_scope';
   static const _serviceType = '_greenhouse._tcp';
+  static const _apiPrefix = '/api/v1';
+  static const _authPrefix = '/auth/v1';
   static const _requestTimeout = Duration(seconds: 15);
   static const _discoveryWindow = Duration(seconds: 4);
 
@@ -354,6 +360,7 @@ class GreenhouseClient {
     String email,
     String password, {
     Future<String?> Function(Uri challengeUrl)? verifyChallenge,
+    String? mfaCode,
   }) async {
     if (email.trim().isEmpty || password.isEmpty) {
       throw const GreenhouseException('Email and password are required.');
@@ -377,7 +384,7 @@ class GreenhouseClient {
         throw const GreenhouseException('Complete verification to sign in.');
       }
       challengeToken = await verifyChallenge(
-        origin.resolve('/api/v1/mobile/challenge'),
+        origin.resolve('${info.authPrefix}/mobile/challenge'),
       );
       if (challengeToken == null) {
         throw const GreenhouseException('Verification was cancelled.');
@@ -396,6 +403,7 @@ class GreenhouseClient {
     final result = await _send(
       origin: origin,
       path: '/mobile/login',
+      apiPrefix: info.authPrefix,
       method: 'POST',
       publicRoute: true,
       body: {
@@ -403,6 +411,7 @@ class GreenhouseClient {
         'password': password,
         ...devices,
         'cf-turnstile-response': ?challengeToken,
+        'mfaCode': ?mfaCode,
       },
     );
 
@@ -1021,12 +1030,27 @@ class GreenhouseClient {
   }
 
   Future<_Info> _fetchInfo(Uri origin, {Duration? timeout}) async {
-    final json = await _send(
+    Future<Json> probe(String prefix) => _send(
       origin: origin,
       path: '/mobile/info',
+      apiPrefix: prefix,
       publicRoute: true,
       timeout: timeout,
     );
+
+    var prefix = _authPrefix;
+    Json json;
+    try {
+      json = await probe(prefix);
+    } on GreenhouseException catch (error) {
+      // Older servers may serve their web shell for an unknown non-API path.
+      if (error.statusCode != 404 &&
+          !(error.statusCode == 200 && error.contentType == 'text/html')) {
+        rethrow;
+      }
+      prefix = _apiPrefix;
+      json = await probe(prefix);
+    }
     final service = json['service'];
     final version = json['version'];
     final name = json['name'];
@@ -1044,6 +1068,7 @@ class GreenhouseClient {
       );
     }
     return _Info(
+      authPrefix: prefix,
       service: service as String,
       version: version,
       name: name.trim(),
@@ -1068,6 +1093,7 @@ class GreenhouseClient {
   Future<Json> _send({
     required Uri origin,
     required String path,
+    String apiPrefix = _apiPrefix,
     String method = 'GET',
     Json? body,
     Map<String, String>? query,
@@ -1077,8 +1103,8 @@ class GreenhouseClient {
     int? expectedStatus,
   }) async {
     final normalizedPath = _normalizePath(path);
-    var uri = Uri.parse('${origin.toString()}/api/v1$normalizedPath');
-    if (!uri.path.startsWith('/api/v1/')) {
+    var uri = Uri.parse('${origin.toString()}$apiPrefix$normalizedPath');
+    if (!uri.path.startsWith('$apiPrefix/')) {
       throw const GreenhouseException('Invalid API path.');
     }
     if (query != null && query.isNotEmpty) {
@@ -1124,23 +1150,11 @@ class GreenhouseClient {
       );
     }
 
-    if (response.statusCode == 401) {
-      if (!publicRoute) {
-        await _handleUnauthorized(token);
-      }
-      throw GreenhouseException(
-        _errorMessage(response),
-        statusCode: response.statusCode,
-        details: _errorDetails(response),
-      );
+    if (response.statusCode == 401 && !publicRoute) {
+      await _handleUnauthorized(token);
     }
-
     if (response.statusCode < 200 || response.statusCode >= 300) {
-      throw GreenhouseException(
-        _errorMessage(response),
-        statusCode: response.statusCode,
-        details: _errorDetails(response),
-      );
+      throw _responseError(response);
     }
     if (expectedStatus != null && response.statusCode != expectedStatus) {
       throw GreenhouseException(
@@ -1152,8 +1166,14 @@ class GreenhouseClient {
     if (response.bodyBytes.isEmpty) return <String, dynamic>{};
     final decoded = _decodeJson(response.body);
     if (decoded == null) {
-      throw const GreenhouseException(
+      throw GreenhouseException(
         'The greenhouse returned an invalid response.',
+        statusCode: response.statusCode,
+        contentType: response.headers['content-type']
+            ?.split(';')
+            .first
+            .trim()
+            .toLowerCase(),
       );
     }
     return decoded;
@@ -1188,40 +1208,29 @@ class GreenhouseClient {
     return normalized;
   }
 
-  Json? _errorDetails(http.Response response) {
-    try {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map && decoded['error'] is Map) {
-        final details = (decoded['error'] as Map)['details'];
-        if (details is Map) {
-          return details.map((key, value) => MapEntry('$key', value));
-        }
-      }
-    } catch (_) {}
-    return null;
-  }
-
-  String _errorMessage(http.Response response) {
-    try {
-      final decoded = jsonDecode(response.body);
-      if (decoded is Map) {
-        final error = decoded['error'];
-        if (error is Map) {
-          final message = error['message'];
-          if (message is String && message.trim().isNotEmpty) {
-            return message.trim();
-          }
-        }
-        if (error is String && error.trim().isNotEmpty) return error.trim();
-        final message = decoded['message'];
-        if (message is String && message.trim().isNotEmpty) {
-          return message.trim();
-        }
-      }
-    } catch (_) {}
-    return response.statusCode == 403
-        ? 'You do not have permission to make this change.'
-        : 'The greenhouse returned error ${response.statusCode}.';
+  GreenhouseException _responseError(http.Response response) {
+    final json = _decodeJson(response.body);
+    final error = json?['error'];
+    final code = error is Map ? error['code'] : null;
+    final details = error is Map ? error['details'] : null;
+    final message = error is Map ? error['message'] : error;
+    final text = [message, json?['message']]
+        .whereType<String>()
+        .map((value) => value.trim())
+        .firstWhere(
+          (value) => value.isNotEmpty,
+          orElse: () => response.statusCode == 403
+              ? 'You do not have permission to make this change.'
+              : 'The greenhouse returned error ${response.statusCode}.',
+        );
+    return GreenhouseException(
+      text,
+      statusCode: response.statusCode,
+      code: code is String ? code : null,
+      details: details is Map
+          ? details.map((key, value) => MapEntry('$key', value))
+          : null,
+    );
   }
 
   Json? _decodeJson(String source) {
@@ -1413,6 +1422,7 @@ class GreenhouseClient {
 
 class _Info {
   const _Info({
+    required this.authPrefix,
     required this.service,
     required this.version,
     required this.name,
@@ -1420,6 +1430,7 @@ class _Info {
     required this.turnstileRequired,
   });
 
+  final String authPrefix;
   final String service;
   final num version;
   final String name;

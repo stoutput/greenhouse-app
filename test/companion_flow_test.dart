@@ -56,6 +56,41 @@ void main() {
     },
   );
 
+  testWidgets('sign-in prompts for and submits an MFA recovery code', (
+    tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final client = _FixtureClient()
+      ..selected = Uri.parse('https://garden.example')
+      ..requiresMfa = true;
+    addTearDown(client.dispose);
+    await tester.pumpWidget(GreenHouseApp(client: client));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.byType(TextFormField).first,
+      'owner@example.test',
+    );
+    await tester.enterText(find.byType(TextFormField).last, 'example-password');
+    await tester.ensureVisible(find.text('Sign in'));
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+
+    final code = find.widgetWithText(
+      TextFormField,
+      'Authenticator or recovery code',
+    );
+    await tester.ensureVisible(code);
+    const recoveryCode = '0123456789abcdef01234567';
+    await tester.enterText(code, recoveryCode);
+    await tester.ensureVisible(find.text('Sign in'));
+    await tester.tap(find.text('Sign in'));
+    await tester.pumpAndSettle();
+
+    expect(client.submittedMfaCode, recoveryCode);
+    expect(client.identity?.email, 'owner@example.test');
+  });
+
   testWidgets('device lock finishes before saving biometric sign-in', (
     tester,
   ) async {
@@ -316,6 +351,8 @@ class _FixtureClient extends GreenhouseClient {
   Uri? selected;
   bool didUnlink = false;
   bool savedBiometrics = false;
+  bool requiresMfa = false;
+  String? submittedMfaCode;
   Completer<void>? deviceLockValidation;
   @override
   bool get hasBiometricSession => savedBiometrics;
@@ -354,7 +391,15 @@ class _FixtureClient extends GreenhouseClient {
     String email,
     String password, {
     Future<String?> Function(Uri challengeUrl)? verifyChallenge,
+    String? mfaCode,
   }) async {
+    if (requiresMfa && mfaCode == null) {
+      throw const GreenhouseException(
+        'Enter an authenticator or recovery code',
+        code: 'INTERACTION_REQUIRED',
+      );
+    }
+    submittedMfaCode = mfaCode;
     return selectedIdentity = HouseholdIdentity.fromJson({
       'id': 'owner-id',
       'email': email,

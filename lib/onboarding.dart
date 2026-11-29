@@ -23,6 +23,8 @@ class _EntryScreenState extends State<EntryScreen> {
   final address = TextEditingController();
   final email = TextEditingController();
   final password = TextEditingController();
+  final mfaCode = TextEditingController();
+  static final mfaPattern = RegExp(r'^(?:[0-9]{6}|[0-9a-fA-F]{24})$');
   final form = GlobalKey<FormState>();
   List<DiscoveredGreenhouse> results = [];
   bool searched = false;
@@ -30,6 +32,7 @@ class _EntryScreenState extends State<EntryScreen> {
   bool hidden = true;
   bool unlocking = false;
   bool biometricRetry = false;
+  bool needsMfa = false;
   String? error;
 
   @override
@@ -71,6 +74,7 @@ class _EntryScreenState extends State<EntryScreen> {
     address.dispose();
     email.dispose();
     password.dispose();
+    mfaCode.dispose();
     super.dispose();
   }
 
@@ -93,16 +97,28 @@ class _EntryScreenState extends State<EntryScreen> {
   Future<void> signIn() async {
     if (form.currentState?.validate() != true) return;
     await run(() async {
-      final identity = await widget.client.signIn(
-        email.text.trim(),
-        password.text,
-        verifyChallenge: (url) async {
-          if (!mounted) return null;
-          return Navigator.of(context).push<String>(
-            MaterialPageRoute(builder: (_) => LoginChallenge(url: url)),
-          );
-        },
-      );
+      HouseholdIdentity identity;
+      try {
+        identity = await widget.client.signIn(
+          email.text.trim(),
+          password.text,
+          mfaCode: needsMfa ? mfaCode.text.trim() : null,
+          verifyChallenge: (url) async {
+            if (!mounted) return null;
+            return Navigator.of(context).push<String>(
+              MaterialPageRoute(builder: (_) => LoginChallenge(url: url)),
+            );
+          },
+        );
+      } on GreenhouseException catch (error) {
+        if (mounted && error.code == 'INTERACTION_REQUIRED') {
+          setState(() => needsMfa = true);
+          return;
+        }
+        rethrow;
+      } finally {
+        if (mounted) mfaCode.clear();
+      }
       if (!mounted) return;
       TextInput.finishAutofillContext();
       password.clear();
@@ -213,6 +229,8 @@ class _EntryScreenState extends State<EntryScreen> {
                         onPressed: busy
                             ? null
                             : () => run(() async {
+                                mfaCode.clear();
+                                needsMfa = false;
                                 if (!await widget.client.disconnect() &&
                                     context.mounted) {
                                   showMessage(
@@ -244,6 +262,12 @@ class _EntryScreenState extends State<EntryScreen> {
                           TextFormField(
                             controller: email,
                             enabled: !busy,
+                            onChanged: (_) {
+                              if (needsMfa) {
+                                mfaCode.clear();
+                                setState(() => needsMfa = false);
+                              }
+                            },
                             autofillHints: const [
                               AutofillHints.username,
                               AutofillHints.email,
@@ -267,8 +291,10 @@ class _EntryScreenState extends State<EntryScreen> {
                             autocorrect: false,
                             enableSuggestions: false,
                             autofillHints: const [AutofillHints.password],
-                            textInputAction: TextInputAction.go,
-                            onFieldSubmitted: (_) => signIn(),
+                            textInputAction: needsMfa
+                                ? TextInputAction.next
+                                : TextInputAction.go,
+                            onFieldSubmitted: needsMfa ? null : (_) => signIn(),
                             decoration: InputDecoration(
                               labelText: 'Password',
                               suffixIcon: IconButton(
@@ -288,6 +314,26 @@ class _EntryScreenState extends State<EntryScreen> {
                                 ? 'Enter your password'
                                 : null,
                           ),
+                          if (needsMfa) ...[
+                            const SizedBox(height: 12),
+                            TextFormField(
+                              controller: mfaCode,
+                              autofillHints: null,
+                              enabled: !busy,
+                              obscureText: true,
+                              autocorrect: false,
+                              enableSuggestions: false,
+                              textInputAction: TextInputAction.go,
+                              onFieldSubmitted: (_) => signIn(),
+                              decoration: const InputDecoration(
+                                labelText: 'Authenticator or recovery code',
+                              ),
+                              validator: (value) =>
+                                  mfaPattern.hasMatch(value?.trim() ?? '')
+                                  ? null
+                                  : 'Enter a valid authenticator or recovery code',
+                            ),
+                          ],
                           const SizedBox(height: 14),
                           FilledButton(
                             onPressed: busy ? null : signIn,

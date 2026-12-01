@@ -3,13 +3,14 @@ import 'package:flutter/material.dart';
 import 'finance_widgets.dart';
 import 'greenhouse_theme.dart';
 import 'plugin_pages.dart';
+import 'transaction_filters.dart';
 
 @immutable
 class CompanionRoute {
   const CompanionRoute(this.page, [this.query = const {}]);
 
   final String page;
-  final Map<String, String> query;
+  final Map<String, Object> query;
 }
 
 abstract final class CompanionPage {
@@ -88,8 +89,7 @@ abstract final class CompanionPage {
     return destinationAliases[normalizePluginPath(value)];
   }
 
-  /// Safe host-owned route parser. Only known pages and an account-filtered
-  /// Activity route are accepted; URLs, schemes, hosts and paths are rejected.
+  /// Maps known host pages and supported Activity filters to native routes.
   static CompanionRoute? route(
     String? value,
     List<PluginPageEntry> pluginPages,
@@ -106,11 +106,9 @@ abstract final class CompanionPage {
     final aliased = destinationAliases[path];
     if (aliased == null) return null;
     if (aliased != activity) return CompanionRoute(aliased);
-    final account =
-        uri.queryParameters['accountId'] ?? uri.queryParameters['accountIds'];
     return CompanionRoute(
       activity,
-      account == null || account.isEmpty ? const {} : {'accountIds': account},
+      transactionRouteQuery(uri.queryParametersAll),
     );
   }
 

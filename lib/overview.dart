@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'dashboard_widgets.dart';
 import 'finance_widgets.dart';
 import 'greenhouse_client.dart';
 import 'greenhouse_theme.dart';
@@ -15,16 +16,51 @@ class Overview extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    return LoadScreen<List<Json>>(
-      load: () => Future.wait([
-        client.request('/financial-picture'),
-        client.request('/months/${isoMonth(now)}/summary'),
-        client.request('/transactions', query: {'limit': '5'}),
-      ]),
-      content: (data, reload) {
+    return LoadScreen<(List<Json>, Json, Object?)>(
+      load: () async {
+        Json layout = {};
+        Object? layoutError;
+        final layoutRequest = client
+            .request('/dashboard/layout')
+            .then<void>(
+              (result) => layout = result,
+              onError: (Object error) {
+                if (error is! GreenhouseException || error.statusCode != 404) {
+                  layoutError = error;
+                }
+              },
+            );
+        final data = await Future.wait([
+          client.request('/financial-picture'),
+          client.request('/months/${isoMonth(now)}/summary'),
+          client.request('/transactions', query: {'limit': '5'}),
+        ]);
+        await layoutRequest;
+        return (data, layout, layoutError);
+      },
+      content: (result, reload) {
+        final (data, layout, layoutError) = result;
         final picture = object(data[0]['data']);
         final summary = object(data[1]['data']);
         final rows = objects(data[2]['items']);
+        Widget recent() => rows.isEmpty
+            ? const Panel(child: Text('No transactions yet.'))
+            : Panel(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (final row in rows)
+                      TransactionTile(
+                        row: row,
+                        onTap: () async {
+                          if (await openTransaction(context, client, row)) {
+                            await reload();
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              );
         return [
           Eyebrow(DateFormat('MMMM yyyy').format(now)),
           const SizedBox(height: 6),
@@ -43,21 +79,25 @@ class Overview extends StatelessWidget {
               child: const Text('View all'),
             ),
           ),
-          if (rows.isEmpty) const Panel(child: Text('No transactions yet.')),
-          if (rows.isNotEmpty)
+          recent(),
+          ...savedDashboardWidgets(
+            layout: layout,
+            client: client,
+            now: now,
+            renderTemplate: (definition) => switch (definition['widgetId']) {
+              'net-worth' => _NetWorth(client, picture),
+              'recent-transactions' => recent(),
+              _ => null,
+            },
+          ),
+          if (layoutError != null)
             Panel(
-              padding: EdgeInsets.zero,
               child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (final row in rows)
-                    TransactionTile(
-                      row: row,
-                      onTap: () async {
-                        if (await openTransaction(context, client, row)) {
-                          await reload();
-                        }
-                      },
-                    ),
+                  const Text('Could not load custom widgets.'),
+                  Text(errorMessage(layoutError)),
+                  TextButton(onPressed: reload, child: const Text('Try again')),
                 ],
               ),
             ),
@@ -81,6 +121,9 @@ class _CashFlow extends StatelessWidget {
         object(summary['income'])['currency'] ==
         object(summary['postedSpending'])['currency'];
     final pending = minor(summary['pendingForecast']);
+    final net = income != null && expense != null && sameCurrency
+        ? income - expense
+        : null;
     Widget metric(String title, Object? value, IconData icon) => Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -128,7 +171,7 @@ class _CashFlow extends StatelessWidget {
               ),
             ],
           ),
-          if (income != null && expense != null && sameCurrency) ...[
+          if (net != null) ...[
             const Divider(height: 24),
             Row(
               children: [
@@ -139,11 +182,14 @@ class _CashFlow extends StatelessWidget {
                   ),
                 ),
                 Text(
-                  money({
-                    'amount': (income - expense).toString(),
-                    'currency': object(summary['income'])['currency'],
-                  }),
-                  style: theme.textTheme.titleSmall,
+                  '${net > BigInt.zero ? '+' : ''}${money({'amount': net.toString(), 'currency': object(summary['income'])['currency']})}',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    color: net > BigInt.zero
+                        ? theme.colorScheme.primary
+                        : net < BigInt.zero
+                        ? theme.colorScheme.error
+                        : theme.colorScheme.onSurface,
+                  ),
                 ),
               ],
             ),
@@ -237,9 +283,13 @@ class _NetWorthState extends State<_NetWorth> {
   String? side;
   String? selectedId;
   double horizontalDrag = 0;
+  int slideDirection = 1;
 
   void _showSide(String? next) {
+    if (side == next) return;
+    const panels = <String?>['assets', null, 'liabilities'];
     setState(() {
+      slideDirection = panels.indexOf(next) > panels.indexOf(side) ? 1 : -1;
       side = next;
       selectedId = null;
     });
@@ -368,49 +418,91 @@ class _NetWorthState extends State<_NetWorth> {
                         ),
                       ),
               ),
-              IndexedStack(
-                index: <String?>['assets', null, 'liabilities'].indexOf(side),
-                children: [
-                  for (final panel in <String?>['assets', null, 'liabilities'])
-                    SegmentedBar(
-                      selectedId: panel == side ? selectedId : null,
-                      segments:
-                          (panel == null
-                                  ? [
-                                      {
-                                        'id': 'assets',
-                                        'label': 'Assets',
-                                        'total': breakdown['assets'],
-                                      },
-                                      {
-                                        'id': 'liabilities',
-                                        'label': 'Liabilities',
-                                        'total': breakdown['liabilities'],
-                                      },
-                                    ]
-                                  : categories.where(
-                                      (category) => category['side'] == panel,
-                                    ))
-                              .map(
-                                (segment) => BalanceSegment(
-                                  id: label(segment['id'], ''),
-                                  label: label(segment['label'], ''),
-                                  value: minor(segment['total']),
-                                  amount: money(segment['total']),
-                                ),
-                              )
-                              .toList(),
-                      onSelect: (id) {
-                        if (panel == null) {
-                          _showSide(id);
-                        } else {
-                          setState(
-                            () => selectedId = selectedId == id ? null : id,
-                          );
-                        }
-                      },
-                    ),
-                ],
+              ClipRect(
+                child: AnimatedSwitcher(
+                  key: ValueKey(MediaQuery.disableAnimationsOf(context)),
+                  duration: MediaQuery.disableAnimationsOf(context)
+                      ? Duration.zero
+                      : const Duration(milliseconds: 260),
+                  transitionBuilder: (child, animation) {
+                    final incoming = child.key == ValueKey(side ?? 'combined');
+                    return SlideTransition(
+                      position:
+                          Tween<Offset>(
+                            begin: Offset(
+                              incoming
+                                  ? slideDirection.toDouble()
+                                  : -slideDirection.toDouble(),
+                              0,
+                            ),
+                            end: Offset.zero,
+                          ).animate(
+                            CurvedAnimation(
+                              parent: animation,
+                              curve: Curves.easeInOut,
+                            ),
+                          ),
+                      child: ExcludeSemantics(
+                        excluding: !incoming,
+                        child: IgnorePointer(ignoring: !incoming, child: child),
+                      ),
+                    );
+                  },
+                  child: IndexedStack(
+                    key: ValueKey(side ?? 'combined'),
+                    index: <String?>[
+                      'assets',
+                      null,
+                      'liabilities',
+                    ].indexOf(side),
+                    children: [
+                      for (final panel in <String?>[
+                        'assets',
+                        null,
+                        'liabilities',
+                      ])
+                        SegmentedBar(
+                          selectedId: panel == side ? selectedId : null,
+                          segments:
+                              (panel == null
+                                      ? [
+                                          {
+                                            'id': 'assets',
+                                            'label': 'Assets',
+                                            'total': breakdown['assets'],
+                                          },
+                                          {
+                                            'id': 'liabilities',
+                                            'label': 'Liabilities',
+                                            'total': breakdown['liabilities'],
+                                          },
+                                        ]
+                                      : categories.where(
+                                          (category) =>
+                                              category['side'] == panel,
+                                        ))
+                                  .map(
+                                    (segment) => BalanceSegment(
+                                      id: label(segment['id'], ''),
+                                      label: label(segment['label'], ''),
+                                      value: minor(segment['total']),
+                                      amount: money(segment['total']),
+                                    ),
+                                  )
+                                  .toList(),
+                          onSelect: (id) {
+                            if (panel == null) {
+                              _showSide(id);
+                            } else {
+                              setState(
+                                () => selectedId = selectedId == id ? null : id,
+                              );
+                            }
+                          },
+                        ),
+                    ],
+                  ),
+                ),
               ),
               SizedBox(
                 height: 36,

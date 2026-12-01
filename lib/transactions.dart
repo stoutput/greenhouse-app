@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'finance_widgets.dart';
 import 'greenhouse_client.dart';
 import 'greenhouse_theme.dart';
+import 'transaction_filters.dart';
 
 String transactionTitle(Json row) {
   final fact = object(row['transaction']);
@@ -58,86 +59,142 @@ class Activity extends StatefulWidget {
     super.key,
   });
   final GreenhouseClient client;
-  final Map<String, String> initialQuery;
+  final Map<String, Object> initialQuery;
 
   @override
   State<Activity> createState() => _ActivityState();
 }
 
 class _ActivityState extends State<Activity> {
-  final search = TextEditingController();
+  late final search = TextEditingController(
+    text: label(widget.initialQuery['search'], ''),
+  );
+  final scroll = ScrollController();
+  late Map<String, Object> filters = {...widget.initialQuery}..remove('search');
+  late String appliedSearch = search.text;
   List<Json> rows = [];
   String? cursor;
   String? error;
-  String? direction;
   bool busy = false;
   int generation = 0;
 
   @override
   void initState() {
     super.initState();
+    scroll.addListener(loadNearEnd);
     load();
   }
 
   @override
   void dispose() {
+    scroll.dispose();
     search.dispose();
     super.dispose();
   }
 
-  Future<void> load({bool more = false}) async {
-    if (more && (busy || cursor == null)) return;
+  void loadNearEnd() {
+    if (mounted &&
+        !busy &&
+        error == null &&
+        cursor != null &&
+        scroll.hasClients &&
+        scroll.position.hasContentDimensions &&
+        scroll.position.extentAfter < 450) {
+      load(more: true);
+    }
+  }
+
+  Future<void> load({bool more = false, bool reset = false}) async {
+    final next = cursor;
+    if (more && (busy || next == null)) return;
     final current = ++generation;
     setState(() {
       busy = true;
       error = null;
       if (!more) cursor = null;
+      if (reset) rows = [];
     });
+    if (reset && scroll.hasClients) scroll.jumpTo(0);
     try {
       final data = await widget.client.request(
         '/transactions',
         query: {
-          ...widget.initialQuery,
+          ...filters,
           'limit': '40',
-          if (search.text.trim().isNotEmpty) 'search': search.text.trim(),
-          'direction': ?direction,
-          if (more) 'cursor': cursor!,
+          if (appliedSearch.isNotEmpty) 'search': appliedSearch,
+          if (more) 'cursor': next!,
         },
       );
       if (!mounted || current != generation) return;
+      final receivedCursor = data['nextCursor'] as String?;
       setState(() {
         rows = [if (more) ...rows, ...objects(data['items'])];
-        cursor = data['nextCursor'] as String?;
+        cursor = receivedCursor == next && more ? null : receivedCursor;
       });
     } catch (e) {
       if (mounted && current == generation) {
         setState(() => error = errorMessage(e));
       }
     } finally {
-      if (mounted && current == generation) setState(() => busy = false);
+      if (mounted && current == generation) {
+        setState(() => busy = false);
+        WidgetsBinding.instance.addPostFrameCallback((_) => loadNearEnd());
+      }
     }
   }
 
-  @override
-  Widget build(BuildContext context) => FinanceList(
-    onRefresh: load,
+  void applySearch() {
+    FocusScope.of(context).unfocus();
+    appliedSearch = search.text.trim();
+    load(reset: true);
+  }
+
+  Future<void> openFilters() async {
+    final updated = await Navigator.push<Map<String, Object>>(
+      context,
+      MaterialPageRoute(
+        builder: (_) =>
+            TransactionFilters(client: widget.client, initial: filters),
+      ),
+    );
+    if (!mounted || updated == null) return;
+    filters = updated;
+    load(reset: true);
+  }
+
+  Widget controls() => Column(
+    crossAxisAlignment: CrossAxisAlignment.start,
     children: [
-      TextField(
-        controller: search,
-        textInputAction: TextInputAction.search,
-        onSubmitted: (_) => load(),
-        decoration: InputDecoration(
-          labelText: 'Search transactions',
-          prefixIcon: const Icon(Icons.search),
-          suffixIcon: IconButton(
-            tooltip: 'Search',
-            icon: const Icon(Icons.arrow_forward),
-            onPressed: () {
-              FocusScope.of(context).unfocus();
-              load();
-            },
+      Row(
+        children: [
+          Expanded(
+            child: TextField(
+              controller: search,
+              maxLength: 128,
+              textInputAction: TextInputAction.search,
+              onSubmitted: (_) => applySearch(),
+              decoration: InputDecoration(
+                labelText: 'Search transactions',
+                counterText: '',
+                prefixIcon: const Icon(Icons.search),
+                suffixIcon: IconButton(
+                  tooltip: 'Search',
+                  icon: const Icon(Icons.arrow_forward),
+                  onPressed: applySearch,
+                ),
+              ),
+            ),
           ),
-        ),
+          const SizedBox(width: 8),
+          IconButton.filledTonal(
+            tooltip: 'Filters and sort',
+            onPressed: openFilters,
+            icon: Badge(
+              isLabelVisible: filters.keys.any((key) => key != 'direction'),
+              child: const Icon(Icons.tune),
+            ),
+          ),
+        ],
       ),
       const SizedBox(height: 8),
       Wrap(
@@ -150,49 +207,72 @@ class _ActivityState extends State<Activity> {
           ])
             ChoiceChip(
               label: Text(text),
-              selected: direction == value,
+              selected: filters['direction'] == value,
               onSelected: (_) {
-                setState(() => direction = value);
-                load();
+                if (value == null) {
+                  filters.remove('direction');
+                } else {
+                  filters['direction'] = value;
+                }
+                load(reset: true);
               },
             ),
         ],
       ),
       const SizedBox(height: 10),
-      if (busy) const LinearProgressIndicator(),
-      if (error case final message?) ...[
-        Padding(
-          padding: const EdgeInsets.symmetric(vertical: 12),
-          child: Text(message),
-        ),
-        OutlinedButton(onPressed: () => load(), child: const Text('Try again')),
-      ],
-      if (!busy && error == null && rows.isEmpty)
-        const Panel(child: Text('No matching transactions.')),
-      if (rows.isNotEmpty)
-        Panel(
-          padding: EdgeInsets.zero,
-          child: Column(
-            children: [
-              for (final row in rows)
-                TransactionTile(
-                  row: row,
-                  onTap: () async {
-                    if (await openTransaction(context, widget.client, row) &&
-                        mounted) {
-                      await load();
-                    }
-                  },
-                ),
-            ],
-          ),
-        ),
-      if (cursor != null)
-        TextButton(
-          onPressed: busy ? null : () => load(more: true),
-          child: const Text('Load more'),
-        ),
     ],
+  );
+
+  Widget footer() {
+    if (busy) return const LinearProgressIndicator();
+    if (error case final message?) {
+      return Panel(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(message),
+            TextButton(
+              onPressed: () => load(more: cursor != null),
+              child: const Text('Try again'),
+            ),
+          ],
+        ),
+      );
+    }
+    if (rows.isEmpty) {
+      return const Panel(child: Text('No matching transactions.'));
+    }
+    return const SizedBox.shrink();
+  }
+
+  @override
+  Widget build(BuildContext context) => FinanceList.builder(
+    controller: scroll,
+    onRefresh: load,
+    itemCount: rows.length + 2,
+    itemBuilder: (context, index) {
+      if (index == 0) return controls();
+      if (index > rows.length) return footer();
+      final row = rows[index - 1];
+      final theme = Theme.of(context).colorScheme;
+      return Material(
+        color: theme.surfaceContainer,
+        borderRadius: BorderRadius.vertical(
+          top: index == 1 ? const Radius.circular(20) : Radius.zero,
+          bottom: index == rows.length
+              ? const Radius.circular(20)
+              : Radius.zero,
+        ),
+        child: TransactionTile(
+          row: row,
+          onTap: () async {
+            if (await openTransaction(context, widget.client, row) && mounted) {
+              await load();
+            }
+          },
+        ),
+      );
+    },
   );
 }
 

@@ -90,7 +90,7 @@ class _GardenerClient extends GreenhouseClient {
     String path, {
     String method = 'GET',
     Json? body,
-    Map<String, String>? query,
+    Map<String, Object>? query,
   }) async {
     requests.add(path);
     if (path == '/accounts') {

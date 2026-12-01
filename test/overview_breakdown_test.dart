@@ -118,9 +118,85 @@ void main() {
     expect(find.text('Expenses'), findsOneWidget);
     expect(find.text('Posted spending'), findsNothing);
     expect(find.text('Net cash flow'), findsOneWidget);
-    expect(find.text(r'$4,000.00'), findsOneWidget);
+    final net = find.text(r'+$4,000.00');
+    expect(net, findsOneWidget);
+    expect(
+      tester.widget<Text>(net).style?.color,
+      greenhouseTheme(Brightness.light).colorScheme.primary,
+    );
     expect(find.byIcon(Icons.south_east_rounded), findsOneWidget);
     expect(find.byIcon(Icons.north_east_rounded), findsOneWidget);
+  });
+
+  testWidgets('cash flow shows negative and zero net amounts', (tester) async {
+    for (final (income, expenses, expected, negative) in [
+      ('100000', '150000', r'-$500.00', true),
+      ('100000', '100000', r'$0.00', false),
+    ]) {
+      final client = _MockClient(
+        summary: {'income': _usd(income), 'postedSpending': _usd(expenses)},
+      );
+      await tester.pumpWidget(_app(client));
+      await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(
+        find.text('Net cash flow'),
+        250,
+        scrollable: find.byType(Scrollable).first,
+      );
+      final net = find.text(expected);
+      expect(net, findsOneWidget);
+      final colors = greenhouseTheme(Brightness.light).colorScheme;
+      expect(
+        tester.widget<Text>(net).style?.color,
+        negative ? colors.error : colors.onSurface,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      client.dispose();
+    }
+  });
+
+  testWidgets('balance panels slide and honor reduced motion', (tester) async {
+    final client = _MockClient();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(_app(client));
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(TrendChart), const Offset(-180, 0));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(find.byKey(const ValueKey('combined')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liabilities')), findsOneWidget);
+    final during = tester
+        .getTopLeft(find.byKey(const ValueKey('liabilities')))
+        .dx;
+    await tester.pumpAndSettle();
+    expect(
+      during,
+      greaterThan(
+        tester.getTopLeft(find.byKey(const ValueKey('liabilities'))).dx,
+      ),
+    );
+    expect(find.byKey(const ValueKey('combined')), findsNothing);
+
+    await tester.pumpWidget(
+      _app(
+        client,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(disableAnimations: true),
+          child: child,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.drag(find.byType(TrendChart), const Offset(180, 0));
+    final switcher = tester.widget<AnimatedSwitcher>(
+      find.descendant(
+        of: find.byKey(const ValueKey('growth-trajectory')),
+        matching: find.byType(AnimatedSwitcher),
+      ),
+    );
+    expect(switcher.duration, Duration.zero);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('combined')), findsOneWidget);
+    expect(find.byKey(const ValueKey('liabilities')), findsNothing);
   });
 
   testWidgets('cash flow does not invent a net when income is unknown', (
@@ -375,7 +451,7 @@ class _MockClient extends GreenhouseClient {
   final Json summary;
   final List<Json> accounts;
   final requests = <String>[];
-  final transactionQueries = <Map<String, String>>[];
+  final transactionQueries = <Map<String, Object>>[];
 
   @override
   Uri? get origin => Uri.parse('https://garden.test');
@@ -385,7 +461,7 @@ class _MockClient extends GreenhouseClient {
     String path, {
     String method = 'GET',
     Json? body,
-    Map<String, String>? query,
+    Map<String, Object>? query,
   }) async {
     requests.add(path);
     if (path == '/financial-picture') {

@@ -772,7 +772,7 @@ class GreenhouseClient {
     String path, {
     String method = 'GET',
     Json? body,
-    Map<String, String>? query,
+    Map<String, Object>? query,
   }) async {
     final origin = _origin;
     if (origin == null) {
@@ -1096,7 +1096,7 @@ class GreenhouseClient {
     String apiPrefix = _apiPrefix,
     String method = 'GET',
     Json? body,
-    Map<String, String>? query,
+    Map<String, Object>? query,
     String? token,
     bool publicRoute = false,
     Duration? timeout,

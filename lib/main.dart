@@ -499,7 +499,7 @@ class _ControlCenterState extends State<_ControlCenter>
   String defaultPage = CompanionPage.overview;
   String savedDefaultPage = CompanionPage.overview;
   List<PluginPageEntry> pluginPages = const [];
-  Map<String, String> activityQuery = const {};
+  Map<String, Object> activityQuery = const {};
   int navigationRevision = 0;
   int discoveryGeneration = 0;
   Timer? _discoveryTimer;
@@ -654,6 +654,7 @@ class _ControlCenterState extends State<_ControlCenter>
           onActivity: () => _openPage(CompanionPage.activity),
         ),
         CompanionPage.activity => Activity(
+          key: ValueKey(navigationRevision),
           client: client,
           initialQuery: activityQuery,
         ),

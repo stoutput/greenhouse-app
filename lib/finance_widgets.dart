@@ -87,17 +87,38 @@ class SectionTitle extends StatelessWidget {
 }
 
 class FinanceList extends StatelessWidget {
-  const FinanceList({required this.children, this.onRefresh, super.key});
-  final List<Widget> children;
+  const FinanceList({required this.children, this.onRefresh, super.key})
+    : itemCount = null,
+      itemBuilder = null,
+      controller = null;
+
+  const FinanceList.builder({
+    required this.itemCount,
+    required this.itemBuilder,
+    this.controller,
+    this.onRefresh,
+    super.key,
+  }) : children = null;
+
+  final List<Widget>? children;
+  final int? itemCount;
+  final IndexedWidgetBuilder? itemBuilder;
+  final ScrollController? controller;
   final Future<void> Function()? onRefresh;
 
   @override
   Widget build(BuildContext context) {
-    final list = ListView(
-      physics: const AlwaysScrollableScrollPhysics(),
-      padding: const EdgeInsets.fromLTRB(18, 10, 18, 28),
-      children: children,
-    );
+    const physics = AlwaysScrollableScrollPhysics();
+    const padding = EdgeInsets.fromLTRB(18, 10, 18, 28);
+    final list = itemBuilder == null
+        ? ListView(physics: physics, padding: padding, children: children!)
+        : ListView.builder(
+            controller: controller,
+            physics: physics,
+            padding: padding,
+            itemCount: itemCount,
+            itemBuilder: itemBuilder!,
+          );
     return SafeArea(
       top: false,
       child: Center(

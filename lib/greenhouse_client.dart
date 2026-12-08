@@ -551,7 +551,9 @@ class GreenhouseClient {
       return false;
     }
     final normalized = path.startsWith('/') ? path : '/$path';
-    return RegExp(r'^/accounts/[^/]+/name$').hasMatch(normalized) ||
+    return RegExp(r'^/budget-plans(?:/|$)').hasMatch(normalized) ||
+        RegExp(r'^/connections(?:/|$)').hasMatch(normalized) ||
+        RegExp(r'^/accounts/[^/]+/name$').hasMatch(normalized) ||
         RegExp(r'^/transactions/[^/]+/annotation$').hasMatch(normalized);
   }
 
@@ -773,6 +775,14 @@ class GreenhouseClient {
     String method = 'GET',
     Json? body,
     Map<String, Object>? query,
+  }) => _request(path, method: method, body: body, query: query);
+
+  Future<Json> _request(
+    String path, {
+    required String method,
+    Json? body,
+    Map<String, Object>? query,
+    String? idempotencyKey,
   }) async {
     final origin = _origin;
     if (origin == null) {
@@ -796,6 +806,7 @@ class GreenhouseClient {
       body: body,
       query: query,
       token: token,
+      idempotencyKey: idempotencyKey,
     );
     if (generation != _authGeneration || _origin != origin || _token != token) {
       throw const GreenhouseException(
@@ -804,6 +815,13 @@ class GreenhouseClient {
     }
     return response;
   }
+
+  /// Enqueues a connection refresh with a fresh idempotency key.
+  Future<Json> refreshConnection(String connectionId) => _request(
+    '/connections/${Uri.encodeComponent(connectionId)}/refresh',
+    method: 'POST',
+    idempotencyKey: _generateDeviceId(),
+  );
 
   /// Enables or disables push for the selected greenhouse.
   ///
@@ -1101,6 +1119,7 @@ class GreenhouseClient {
     bool publicRoute = false,
     Duration? timeout,
     int? expectedStatus,
+    String? idempotencyKey,
   }) async {
     final normalizedPath = _normalizePath(path);
     var uri = Uri.parse('${origin.toString()}$apiPrefix$normalizedPath');
@@ -1113,6 +1132,9 @@ class GreenhouseClient {
 
     final request = http.Request(method, uri)..followRedirects = false;
     request.headers['accept'] = 'application/json';
+    if (idempotencyKey != null) {
+      request.headers['idempotency-key'] = idempotencyKey;
+    }
     if (token != null) {
       request.headers['authorization'] = 'Bearer $token';
     }

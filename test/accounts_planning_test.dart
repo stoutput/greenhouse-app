@@ -1,0 +1,258 @@
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:greenhouse/accounts.dart';
+import 'package:greenhouse/greenhouse_client.dart';
+import 'package:greenhouse/planning.dart';
+
+void main() {
+  testWidgets('selecting an institution shows its accounts', (tester) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Accounts(client: client)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Checking'), findsOneWidget);
+    expect(find.text('Savings'), findsNothing);
+    await tester.tap(find.text('Second bank'));
+    await tester.pumpAndSettle();
+    expect(find.text('Checking'), findsNothing);
+    expect(find.text('Savings'), findsOneWidget);
+  });
+
+  testWidgets(
+    'budget edits save the chosen month with the existing group settings',
+    (tester) async {
+      final client = _Client();
+      addTearDown(client.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: Planning(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Adjust budget'));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.widgetWithText(TextField, 'Allowance'),
+        '125.50',
+      );
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      final saved = client.saved!;
+      expect(saved['expectedRevision'], 3);
+      expect(saved['month'], isNotNull);
+      expect(
+        (saved['groups'] as List).single,
+        containsPair('amountMinor', '12550'),
+      );
+      expect(
+        (saved['groups'] as List).single,
+        containsPair('categoryIds', ['food']),
+      );
+    },
+  );
+  testWidgets('move allowance writes a month override', (tester) async {
+    final client = _Client()..twoGroups = true;
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Planning(client: client)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Move allowance'));
+    await tester.tap(find.text('Move allowance'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextField, 'Amount'), '25.00');
+    await tester.tap(find.widgetWithText(FilledButton, 'Move allowance'));
+    await tester.pumpAndSettle();
+    final groups = client.saved!['groups'] as List;
+    expect(groups[0]['amountMinor'], '7500');
+    expect(groups[1]['amountMinor'], '7500');
+    expect(client.saved!['month'], isNotNull);
+    expect(client.saved!['expectedRevision'], 3);
+  });
+
+  testWidgets('creates a budget with an assigned category', (tester) async {
+    final client = _Client();
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: Planning(client: client)),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Build a budget'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Budget name'),
+      'New budget',
+    );
+    await tester.tap(find.text('Add group'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+      find.widgetWithText(TextFormField, 'Group name'),
+      'Food',
+    );
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Allowance'),
+      '20.00',
+    );
+    await tester.ensureVisible(find.text('Categories (0)'));
+    await tester.tap(find.text('Categories (0)'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Groceries'));
+    await tester.tap(find.text('Done'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(client.saved!['name'], 'New budget');
+    expect(
+      (client.saved!['groups'] as List).single,
+      containsPair('categoryIds', ['food']),
+    );
+    expect(
+      (client.saved!['groups'] as List).single,
+      containsPair('amountMinor', '2000'),
+    );
+    expect(client.saved!.containsKey('expectedRevision'), isFalse);
+  });
+}
+
+class _Client extends GreenhouseClient {
+  Json? saved;
+  bool twoGroups = false;
+  final _owner = HouseholdIdentity.fromJson({
+    'id': 'owner',
+    'email': 'owner@example.test',
+    'displayName': 'Owner',
+    'householdId': 'household',
+    'role': 'owner',
+  })!;
+  @override
+  HouseholdIdentity? get identity => _owner;
+  @override
+  HouseholdPermissions get permissions => _owner.permissions;
+  @override
+  Uri? get origin => Uri.parse('https://garden.example');
+  @override
+  Future<Json> request(
+    String path, {
+    String method = 'GET',
+    Json? body,
+    Map<String, Object>? query,
+  }) async {
+    if (method == 'PUT' || method == 'POST') {
+      saved = body;
+      return {};
+    }
+    if (path == '/categories') {
+      return {
+        'data': [
+          {
+            'id': 'food',
+            'name': 'Groceries',
+            'kind': 'expense',
+            'isArchived': false,
+          },
+        ],
+      };
+    }
+    if (path == '/accounts') {
+      return {
+        'items': [
+          {
+            'account': {'id': 'a', 'displayName': 'Checking'},
+            'balances': [],
+          },
+          {
+            'account': {'id': 'b', 'displayName': 'Savings'},
+            'balances': [],
+          },
+        ],
+      };
+    }
+    if (path == '/connections') {
+      return {
+        'items': [
+          {
+            'id': 'one',
+            'institutionName': 'First bank',
+            'health': 'healthy',
+            'accountIds': ['a'],
+          },
+          {
+            'id': 'two',
+            'institutionName': 'Second bank',
+            'health': 'healthy',
+            'accountIds': ['b'],
+          },
+        ],
+      };
+    }
+    if (path == '/budget-plans') {
+      return {
+        'items': [
+          {
+            'id': 'plan',
+            'name': 'Household',
+            'startMonth': '2020-01',
+            'revision': 3,
+            'incomeMinor': '500000',
+            'groups': [
+              {
+                'id': 'food',
+                'name': 'Food',
+                'kind': 'everyday',
+                'amountMinor': '10000',
+                'categoryIds': ['food'],
+                'rollover': 'balance',
+              },
+              if (twoGroups)
+                {
+                  'id': 'other',
+                  'name': 'Other',
+                  'kind': 'everyday',
+                  'amountMinor': '5000',
+                  'categoryIds': <String>[],
+                  'rollover': 'none',
+                },
+            ],
+            'overrides': [],
+          },
+        ],
+      };
+    }
+    if (path.startsWith('/budget-plans/plan/months/')) {
+      return {
+        'data': {
+          'everydayRemaining': {'amount': '10000', 'currency': 'USD'},
+          'rows': twoGroups
+              ? [
+                  {
+                    'group': {
+                      'id': 'food',
+                      'name': 'Food',
+                      'kind': 'everyday',
+                      'categoryIds': <String>[],
+                    },
+                  },
+                  {
+                    'group': {
+                      'id': 'other',
+                      'name': 'Other',
+                      'kind': 'everyday',
+                      'categoryIds': <String>[],
+                    },
+                  },
+                ]
+              : [],
+        },
+      };
+    }
+    return {};
+  }
+}

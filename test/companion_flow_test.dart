@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:greenhouse/companion_navigation.dart';
 import 'package:greenhouse/greenhouse_client.dart';
 import 'package:greenhouse/ambient_lighting.dart';
 import 'package:greenhouse/main.dart';
@@ -187,12 +188,31 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Search transactions'), findsOneWidget);
     expect(
-      tester.widget<NavigationBar>(find.byType(NavigationBar)).selectedIndex,
-      1,
+      tester.widget<CompanionLauncher>(find.byType(CompanionLauncher)).selected,
+      CompanionPage.activity,
     );
-    await tester.tap(find.text('More').last);
+    await tester.tap(find.byTooltip('Show all pages'));
     await tester.pumpAndSettle();
     expect(find.text('Cards'), findsOneWidget);
+    final drag = await tester.startGesture(
+      tester.getCenter(find.text('Cards')),
+    );
+    await tester.pump(const Duration(milliseconds: 600));
+    await drag.moveTo(
+      tester.getCenter(find.byKey(const ValueKey('launcher:overview'))),
+    );
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    final preferences = await SharedPreferences.getInstance();
+    expect(
+      preferences
+          .getStringList(
+            identity.preferenceKey('launcher_order', client.origin),
+          )
+          ?.first,
+      '/plugins/install-1/pages/wallet',
+    );
     expect(client.requests, contains('/ui/navigation'));
     expect(client.requests, isNot(contains('/cards')));
   });
@@ -250,7 +270,7 @@ void main() {
     expect(find.text('Enable biometrics?'), findsNothing);
 
     expect(find.text('Your financial picture'), findsOneWidget);
-    await tester.tap(find.text('More').last);
+    await tester.tap(find.byTooltip('Show all pages'));
     await tester.pumpAndSettle();
     expect(find.text('Insights'), findsOneWidget);
     expect(find.text('Cards'), findsNothing);

@@ -7,6 +7,9 @@ import 'package:intl/intl.dart';
 import 'finance_widgets.dart';
 import 'greenhouse_client.dart';
 import 'greenhouse_theme.dart';
+import 'transactions.dart';
+
+part 'dashboard_chart_shapes.dart';
 
 const _systemFilters = <String, Json>{
   'system:all': {},
@@ -48,7 +51,8 @@ List<Widget> savedDashboardWidgets({
         return widget['composition'] is Json ||
             widget['pluginId'] != null ||
             id.startsWith('custom:') ||
-            id == 'account-balances';
+            id == 'account-balances' ||
+            id == 'recurring-calendar';
       }).toList()..sort(
         (left, right) => (left['position'] as int? ?? 0).compareTo(
           right['position'] as int? ?? 0,
@@ -113,6 +117,15 @@ class _SavedWidget extends StatelessWidget {
         if (spec['templateConfig'] != null) 'filters': <String, dynamic>{},
       };
       if (renderTemplate(template) case final native?) return native;
+      if (spec['templateId'] == 'recurring-calendar') {
+        return _RecurringCalendar(
+          client: client,
+          now: now,
+          showDeposits: object(template['config'])['showDeposits'] != false,
+          showBankHolidays:
+              object(template['config'])['showBankHolidays'] == true,
+        );
+      }
       return _WidgetContent(load: () => source.legacy(template));
     }
     return _WidgetContent(
@@ -148,6 +161,16 @@ class _SavedWidget extends StatelessWidget {
             const SizedBox(height: 10),
             if (definition['unavailable'] == true)
               const Text('This widget is currently unavailable.')
+            else if (composition.isEmpty &&
+                definition['widgetId'] == 'recurring-calendar')
+              _RecurringCalendar(
+                client: client,
+                now: now,
+                showDeposits:
+                    object(definition['config'])['showDeposits'] != false,
+                showBankHolidays:
+                    object(definition['config'])['showBankHolidays'] == true,
+              )
             else if (composition.isEmpty)
               _WidgetContent(load: () => source.legacy(definition))
             else if (specs.isEmpty)
@@ -175,6 +198,8 @@ class _WidgetValues {
   const _WidgetValues(
     this.kind, {
     this.rows = const [],
+    this.seriesPoints = const [],
+    this.showBankHolidays = false,
     this.total,
     this.hasOtherCurrencies = false,
     this.color,
@@ -188,6 +213,8 @@ class _WidgetValues {
 
   final String kind;
   final List<_Datum> rows;
+  final List<Json> seriesPoints;
+  final bool showBankHolidays;
   final Object? total;
   final bool hasOtherCurrencies;
   final Color? color;
@@ -253,6 +280,7 @@ class _WidgetData {
       definitions = [settings];
     }
     final rows = <_Datum>[];
+    final seriesPoints = <Json>[];
     Object? total;
     var hasOtherCurrencies = false;
     if (usesBalances) {
@@ -306,6 +334,7 @@ class _WidgetData {
         hasOtherCurrencies |= result['unsupportedCurrencies'] == true;
         final seriesLabel = label(scopes[i]['label'], '');
         for (final point in objects(result['points'])) {
+          seriesPoints.add(point);
           rows.add((
             key: label(point['key']),
             group: [
@@ -321,6 +350,8 @@ class _WidgetData {
     return _WidgetValues(
       kind,
       rows: rows,
+      seriesPoints: seriesPoints,
+      showBankHolidays: spec['showBankHolidays'] == true,
       total: total,
       hasOtherCurrencies: hasOtherCurrencies,
       color: _color(spec['color']),
@@ -663,7 +694,7 @@ class _Visualization extends StatelessWidget {
       final chart =
           data.kind == 'monthly-calendar' &&
               data.rows.any((row) => DateTime.tryParse(row.key) != null)
-          ? _Calendar(data.rows)
+          ? _Calendar(data.rows, showBankHolidays: data.showBankHolidays)
           : _chart(context);
       content = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -694,9 +725,28 @@ class _Visualization extends StatelessWidget {
   }
 
   Widget? _chart(BuildContext context) {
-    const charts = {'line', 'area', 'bar', 'composed', 'pie', 'donut'};
-    if (!charts.contains(data.kind)) return null;
-    if ((data.kind == 'pie' || data.kind == 'donut') &&
+    const charts = {
+      'line',
+      'area',
+      'bar',
+      'composed',
+      'pie',
+      'donut',
+      'sankey',
+    };
+    if (!charts.contains(data.kind) &&
+        !_advancedChartKinds.contains(data.kind)) {
+      return null;
+    }
+    if ({
+          'pie',
+          'donut',
+          'radial-bar',
+          'treemap',
+          'funnel',
+          'sunburst',
+          'sankey',
+        }.contains(data.kind) &&
         !data.rows.any((row) => (_numeric(row.value) ?? 0) > 0)) {
       return null;
     }
@@ -724,10 +774,7 @@ class _Visualization extends StatelessWidget {
         Semantics(
           image: true,
           label: '${words(data.kind)} chart',
-          child: CustomPaint(
-            size: const Size(double.infinity, 128),
-            painter: _ChartPainter(data, groups, groupColors, palette),
-          ),
+          child: _InteractiveChart(data, groups, groupColors, palette),
         ),
         if (data.xLabel.isNotEmpty) Text(data.xLabel),
         if (groups.any((group) => group.isNotEmpty))
@@ -737,7 +784,7 @@ class _Visualization extends StatelessWidget {
               for (var index = 0; index < groups.length; index++)
                 Text(
                   groups[index],
-                  style: TextStyle(color: palette[index % palette.length]),
+                  style: TextStyle(color: groupColors[index]),
                 ),
             ],
           ),
@@ -746,9 +793,620 @@ class _Visualization extends StatelessWidget {
   }
 }
 
+String? _bankHolidayName(DateTime day) {
+  final fixed = <(DateTime, String)>[
+    (DateTime(day.year, 1, 1), "New Year's Day"),
+    if (day.year >= 2021)
+      (DateTime(day.year, 6, 19), 'Juneteenth National Independence Day'),
+    (DateTime(day.year, 7, 4), 'Independence Day'),
+    (DateTime(day.year, 11, 11), 'Veterans Day'),
+    (DateTime(day.year, 12, 25), 'Christmas Day'),
+  ];
+  for (final (date, name) in fixed) {
+    if (day == date) return name;
+    if (date.weekday == DateTime.sunday &&
+        day == DateTime(date.year, date.month, date.day + 1)) {
+      return '$name (observed)';
+    }
+  }
+  final occurrence = (day.day - 1) ~/ 7 + 1;
+  if (day.weekday == DateTime.monday) {
+    if (day.month == 1 && occurrence == 3) return 'Martin Luther King Jr. Day';
+    if (day.month == 2 && occurrence == 3) return "Washington's Birthday";
+    if (day.month == 5 && day.day + 7 > 31) return 'Memorial Day';
+    if (day.month == 9 && occurrence == 1) return 'Labor Day';
+    if (day.month == 10 && occurrence == 2) return 'Columbus Day';
+  }
+  if (day.month == 11 && day.weekday == DateTime.thursday && occurrence == 4) {
+    return 'Thanksgiving Day';
+  }
+  return null;
+}
+
+class _RecurringCalendar extends StatefulWidget {
+  const _RecurringCalendar({
+    required this.client,
+    required this.now,
+    required this.showDeposits,
+    required this.showBankHolidays,
+  });
+  final GreenhouseClient client;
+  final DateTime now;
+  final bool showDeposits;
+  final bool showBankHolidays;
+
+  @override
+  State<_RecurringCalendar> createState() => _RecurringCalendarState();
+}
+
+class _RecurringCalendarState extends State<_RecurringCalendar> {
+  late DateTime month = DateTime(widget.now.year, widget.now.month);
+  DateTime? selected;
+  Future<List<Json>>? legacyPayments;
+  late Future<List<Json>> calendar = loadCalendar(month);
+
+  @override
+  void didUpdateWidget(covariant _RecurringCalendar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.client != widget.client ||
+        !DateUtils.isSameDay(oldWidget.now, widget.now)) {
+      legacyPayments = null;
+      calendar = loadCalendar(month);
+    }
+  }
+
+  Future<List<Json>> load() async {
+    final response = await widget.client.request('/dashboard');
+    final model = objects(response['widgets'])
+        .where((item) => item['widgetId'] == 'recurring-calendar')
+        .firstOrNull;
+    if (model != null) return objects(object(model['data'])['items']);
+    final insights = await widget.client.request(
+      '/insights',
+      query: {'from': '0001-01-01', 'to': isoDay(widget.now)},
+    );
+    return objects(object(insights['insights'])['recurringPayments']);
+  }
+
+  Future<List<Json>> loadFacts(DateTime month) async {
+    final today = DateUtils.dateOnly(widget.now);
+    final from = shiftDays(month, -3);
+    final end = DateTime(month.year, month.month + 1, 3);
+    final to = today.isBefore(end) ? today : end;
+    final result = <Json>[];
+    if (from.isAfter(to)) return result;
+    String? cursor;
+    do {
+      final response = await widget.client.request(
+        '/transactions',
+        query: {
+          'recurrence': 'recurring',
+          'from': isoDay(from),
+          'to': isoDay(to),
+          'limit': '200',
+          'cursor': ?cursor,
+        },
+      );
+      result.addAll(objects(response['items']));
+      cursor = response['nextCursor'] as String?;
+    } while (cursor != null);
+    return result;
+  }
+
+  Future<List<Json>> loadCalendar(DateTime month) async {
+    try {
+      final response = await widget.client.request(
+        '/insights/recurring-calendar',
+        query: {
+          'from': isoDay(month),
+          'to': isoDay(DateTime(month.year, month.month + 1, 0)),
+        },
+      );
+      return objects(response['items']);
+    } on GreenhouseException catch (error) {
+      if (error.statusCode != 404) rethrow;
+      return loadLegacyCalendar(month);
+    }
+  }
+
+  DateTime shiftDays(DateTime date, int days) =>
+      DateTime(date.year, date.month, date.day + days);
+
+  String factDate(Json row) {
+    final transaction = object(row['transaction']);
+    final date = label(transaction['date'], '');
+    return (minor(transaction['amount']) ?? BigInt.zero) > BigInt.zero
+        ? label(transaction['postedDate'], date)
+        : date;
+  }
+
+  DateTime bankingDay(DateTime day) {
+    while (day.weekday >= DateTime.saturday || _bankHolidayName(day) != null) {
+      day = DateTime(day.year, day.month, day.day + 1);
+    }
+    return day;
+  }
+
+  bool expectedOn(Json payment, DateTime date) {
+    final next = DateTime.tryParse(label(payment['nextExpectedDate'], ''));
+    if (next == null || date.isBefore(next)) return false;
+    if (date == next) return true;
+    if (payment['status'] == 'overdue') return false;
+    final cadence = label(payment['cadence'], '');
+    final anchor = DateTime.tryParse(label(payment['anchorDate'], '')) ?? next;
+    final days = switch (cadence) {
+      'daily' => 1,
+      'every_other_day' => 2,
+      'weekly' => 7,
+      'biweekly' => 14,
+      'every_four_weeks' => 28,
+      _ => 0,
+    };
+    final months = switch (cadence) {
+      'monthly' => 1,
+      'every_two_months' => 2,
+      'quarterly' => 3,
+      'semiannual' => 6,
+      'yearly' => 12,
+      _ => 0,
+    };
+    final monthDays =
+        (payment['monthDays'] as List?)?.whereType<int>().toList() ?? <int>[];
+    for (var offset = 0; offset <= 4; offset++) {
+      final nominal = DateTime(date.year, date.month, date.day - offset);
+      if (bankingDay(nominal) != date || nominal.isBefore(anchor)) continue;
+      if (days > 0 &&
+          DateTime.utc(nominal.year, nominal.month, nominal.day)
+                      .difference(
+                        DateTime.utc(anchor.year, anchor.month, anchor.day),
+                      )
+                      .inDays %
+                  days ==
+              0) {
+        return true;
+      }
+      final delta =
+          (nominal.year - anchor.year) * 12 + nominal.month - anchor.month;
+      if (months > 0 &&
+          delta % months == 0 &&
+          nominal.day ==
+              math.min(
+                monthDays.firstOrNull ?? anchor.day,
+                DateUtils.getDaysInMonth(nominal.year, nominal.month),
+              )) {
+        return true;
+      }
+      if (cadence == 'semimonthly') {
+        final slots = monthDays.length == 2
+            ? monthDays
+            : [anchor.day, math.min(31, anchor.day + 15)];
+        if (slots.any(
+          (day) =>
+              nominal.day ==
+              math.min(
+                day,
+                DateUtils.getDaysInMonth(nominal.year, nominal.month),
+              ),
+        )) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void openActivity(Map<String, Object> query) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Recurring activity')),
+          body: Activity(client: widget.client, initialQuery: query),
+        ),
+      ),
+    );
+  }
+
+  Future<List<Json>> loadLegacyCalendar(DateTime month) async {
+    final today = isoDay(widget.now);
+    final [schedules, transactions] = await Future.wait([
+      legacyPayments ??= load(),
+      loadFacts(month),
+    ]);
+    final paymentsById = {
+      for (final payment in schedules)
+        if (payment['id'] case final String id) id: payment,
+    };
+    final factsByDay = <String, List<Json>>{};
+    final fulfilled = <(String, String)>{};
+    for (final row in transactions) {
+      final day = factDate(row);
+      final status = object(row['transaction'])['status'];
+      if (day.isEmpty ||
+          day.compareTo(today) > 0 ||
+          (status != 'posted' && status != 'pending')) {
+        continue;
+      }
+      (factsByDay[day] ??= []).add(row);
+      final id = row['recurringSeriesId'];
+      final payment = paymentsById[id];
+      if (id is! String || payment == null) continue;
+      if (status == 'posted') {
+        fulfilled.add((id, day));
+        continue;
+      }
+      final date = DateTime.tryParse(day);
+      if (date == null) continue;
+      // The server already matched this pending fact to the series.
+      for (final delta in [0, -1, 1, -2, 2, -3, 3]) {
+        final expected = shiftDays(date, delta);
+        if (expectedOn(payment, expected)) {
+          fulfilled.add((id, isoDay(expected)));
+          break;
+        }
+      }
+    }
+
+    final rows = <Json>[];
+    final days = DateUtils.getDaysInMonth(month.year, month.month);
+    for (var day = 1; day <= days; day++) {
+      final date = DateTime(month.year, month.month, day);
+      final dateLabel = isoDay(date);
+      final facts = factsByDay[dateLabel] ?? [];
+      for (final row in facts) {
+        final transaction = object(row['transaction']);
+        rows.add({
+          'date': dateLabel,
+          'merchant': label(
+            transaction['merchantName'],
+            label(transaction['description'], 'Transaction'),
+          ),
+          'amount': transaction['amount'],
+          'status': transaction['status'],
+          'direction':
+              (minor(transaction['amount']) ?? BigInt.zero) > BigInt.zero
+              ? 'incoming'
+              : 'outgoing',
+          'transactionId': transaction['id'],
+        });
+      }
+      for (final payment in schedules) {
+        final evidence = _ids(payment['evidenceTransactionIds']);
+        if (!expectedOn(payment, date) ||
+            fulfilled.contains((label(payment['id'], ''), dateLabel)) ||
+            facts.any(
+              (row) => evidence.contains(object(row['transaction'])['id']),
+            )) {
+          continue;
+        }
+        rows.add({
+          'date': dateLabel,
+          'merchant': payment['merchant'],
+          'amount': payment['latestAmount'],
+          'status': 'expected',
+          'direction': 'outgoing',
+          'transactionId': evidence.lastOrNull,
+        });
+      }
+    }
+    return rows;
+  }
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<List<Json>>(
+    future: calendar,
+    builder: (context, snapshot) {
+      if (snapshot.hasError) {
+        return TextButton(
+          onPressed: () => setState(() {
+            legacyPayments = null;
+            calendar = loadCalendar(month);
+          }),
+          child: const Text('Retry recurring calendar'),
+        );
+      }
+      if (!snapshot.hasData) return const LinearProgressIndicator();
+      final entriesByDay = <String, List<Json>>{};
+      for (final row in snapshot.data!) {
+        if (widget.showDeposits || row['direction'] != 'incoming') {
+          (entriesByDay[label(row['date'], '')] ??= []).add(row);
+        }
+      }
+      final days = DateUtils.getDaysInMonth(month.year, month.month);
+      final offset = month.weekday - 1;
+      return Column(
+        children: [
+          Row(
+            children: [
+              IconButton(
+                tooltip: 'Previous month',
+                onPressed: () => setState(() {
+                  month = DateTime(month.year, month.month - 1);
+                  selected = null;
+                  calendar = loadCalendar(month);
+                }),
+                icon: const Icon(Icons.chevron_left),
+              ),
+              Expanded(
+                child: Center(child: Text(DateFormat.yMMMM().format(month))),
+              ),
+              IconButton(
+                tooltip: 'Next month',
+                onPressed: () => setState(() {
+                  month = DateTime(month.year, month.month + 1);
+                  selected = null;
+                  calendar = loadCalendar(month);
+                }),
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
+          ),
+          Row(
+            children: [
+              for (final day in ['M', 'T', 'W', 'T', 'F', 'S', 'S'])
+                Expanded(child: Center(child: Text(day))),
+            ],
+          ),
+          for (var week = 0; week * 7 < days + offset; week++)
+            Row(
+              children: [
+                for (var index = 0; index < 7; index++)
+                  Expanded(
+                    child: Builder(
+                      builder: (context) {
+                        final day = week * 7 + index - offset + 1;
+                        if (day < 1 || day > days) {
+                          return const SizedBox(height: 36);
+                        }
+                        final date = DateTime(month.year, month.month, day);
+                        final hasEntries = entriesByDay.containsKey(
+                          isoDay(date),
+                        );
+                        final holiday = widget.showBankHolidays
+                            ? _bankHolidayName(date)
+                            : null;
+                        return Semantics(
+                          label: holiday == null
+                              ? null
+                              : '${DateFormat.MMMd().format(date)}, $holiday',
+                          child: InkWell(
+                            onTap: () => setState(() => selected = date),
+                            child: Container(
+                              height: 36,
+                              alignment: Alignment.center,
+                              decoration: BoxDecoration(
+                                shape: BoxShape.circle,
+                                color: hasEntries
+                                    ? Theme.of(context)
+                                          .colorScheme
+                                          .primaryContainer
+                                    : null,
+                              ),
+                              child: Text(holiday == null ? '$day' : '$day •'),
+                            ),
+                          ),
+                        );
+                      },
+                    ),
+                  ),
+              ],
+            ),
+          if (selected case final date?) ...[
+            if (widget.showBankHolidays)
+              if (_bankHolidayName(date) case final holiday?) Text(holiday),
+            for (final row in entriesByDay[isoDay(date)] ?? <Json>[])
+              Material(
+                type: MaterialType.transparency,
+                child: ListTile(
+                  title: Text(label(row['merchant'])),
+                  subtitle: Text(
+                    '${switch (row['status']) {
+                      'expected' => 'Expected',
+                      'pending' => 'Pending',
+                      _ => 'Posted',
+                    }}${row['direction'] == 'incoming' ? ' deposit' : ''}',
+                  ),
+                  trailing: Text(moneyWithCurrency(row['amount'])),
+                  onTap: switch (row['transactionId']) {
+                    final String id => () => openActivity({
+                      'recurringTransactionId': id,
+                    }),
+                    _ => null,
+                  },
+                ),
+              ),
+            TextButton(
+              onPressed: () => openActivity({
+                'recurrence': 'recurring',
+                'from': isoDay(date),
+                'to': isoDay(date),
+              }),
+              child: Text('View ${DateFormat.MMMd().format(date)} activity'),
+            ),
+          ],
+          if (entriesByDay.isEmpty)
+            const Text('No recurring transactions detected yet'),
+        ],
+      );
+    },
+  );
+}
+
+class _InteractiveChart extends StatefulWidget {
+  const _InteractiveChart(this.data, this.groups, this.colors, this.palette);
+  final _WidgetValues data;
+  final List<String> groups;
+  final List<Color> colors;
+  final List<Color> palette;
+
+  @override
+  State<_InteractiveChart> createState() => _InteractiveChartState();
+}
+
+class _InteractiveChartState extends State<_InteractiveChart> {
+  List<_Datum> selected = [];
+  String? selectedLabel;
+
+  @override
+  void didUpdateWidget(covariant _InteractiveChart oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.data != widget.data) {
+      selected = [];
+      selectedLabel = null;
+    }
+  }
+
+  void clear() {
+    if (selected.isEmpty) return;
+    setState(() {
+      selected = [];
+      selectedLabel = null;
+    });
+  }
+
+  void select(Offset position, Size size) {
+    final rows = widget.data.rows
+        .where((row) => _numeric(row.value) != null)
+        .toList();
+    if (rows.isEmpty || size.isEmpty) return;
+    _Datum? match;
+    List<_Datum>? matchedRows;
+    String? matchedLabel;
+    if (_advancedChartKinds.contains(widget.data.kind)) {
+      final marks = _advancedChartMarks(widget.data, size, widget.palette);
+      for (final mark in marks.reversed) {
+        if (mark.path.contains(position) && mark.rows.isNotEmpty) {
+          matchedRows = mark.rows;
+          matchedLabel = mark.label;
+          break;
+        }
+      }
+    } else if (widget.data.kind == 'pie' || widget.data.kind == 'donut') {
+      final positive = rows.where((row) => _numeric(row.value)! > 0).toList();
+      final delta = position - size.center(Offset.zero);
+      final radius = math.min(size.width, size.height) * .38;
+      if (delta.distance > radius + 8 ||
+          (widget.data.kind == 'donut' && delta.distance < radius - 8)) {
+        clear();
+        return;
+      }
+      final total = positive.fold<double>(
+        0,
+        (sum, row) => sum + _numeric(row.value)!,
+      );
+      var angle =
+          (math.atan2(delta.dy, delta.dx) + math.pi / 2 + 2 * math.pi) %
+          (2 * math.pi);
+      for (final row in positive) {
+        angle -= 2 * math.pi * _numeric(row.value)! / total;
+        if (angle <= 0) {
+          match = row;
+          break;
+        }
+      }
+    } else {
+      if (position.dx < 0 ||
+          position.dx >= size.width ||
+          position.dy < 0 ||
+          position.dy >= size.height) {
+        clear();
+        return;
+      }
+      final keys = widget.data.rows.map((row) => row.key).toSet().toList();
+      final index = (position.dx / size.width * keys.length).floor();
+      matchedRows = rows.where((row) => row.key == keys[index]).toList();
+    }
+    if (match == null && (matchedRows == null || matchedRows.isEmpty)) {
+      clear();
+      return;
+    }
+    setState(() {
+      selected = matchedRows ?? [match!];
+      selectedLabel = matchedLabel;
+    });
+  }
+
+  String describe(_Datum row) {
+    final name = row.group.isEmpty ? row.key : '${row.key} · ${row.group}';
+    final data = widget.data;
+    if (data.kind == 'scatter') {
+      final index = data.rows.indexOf(row);
+      if (index >= 0 && index < data.seriesPoints.length) {
+        final point = data.seriesPoints[index];
+        final count = point['count'];
+        return '$name · $count ${count == 1 ? 'transaction' : 'transactions'} · ${_format(point['amount'])}';
+      }
+    }
+    return '$name · ${_format(row.value)}';
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) {
+      final data = widget.data;
+      final height = data.kind == 'sankey'
+          ? (math.max(
+                      widget.groups.length,
+                      data.rows.map((row) => row.key).toSet().length,
+                    ) *
+                    24)
+                .clamp(128, 408)
+                .toDouble()
+          : 128.0;
+      final size = Size(constraints.maxWidth, height);
+      final theme = Theme.of(context);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          MouseRegion(
+            onHover: (event) => select(event.localPosition, size),
+            onExit: (_) => clear(),
+            child: GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTapUp: (event) => select(event.localPosition, size),
+              onLongPressStart: (event) => select(event.localPosition, size),
+              onLongPressMoveUpdate: (event) =>
+                  select(event.localPosition, size),
+              onLongPressEnd: (_) => clear(),
+              onLongPressCancel: clear,
+              child: CustomPaint(
+                size: size,
+                painter: _ChartPainter(
+                  data,
+                  widget.groups,
+                  widget.colors,
+                  widget.palette,
+                ),
+              ),
+            ),
+          ),
+          if (selected.isNotEmpty)
+            Material(
+              color: theme.colorScheme.surfaceContainerHighest,
+              borderRadius: BorderRadius.circular(8),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 10,
+                  vertical: 6,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (selectedLabel case final label?) Text(label),
+                    for (final row in selected) Text(describe(row)),
+                  ],
+                ),
+              ),
+            ),
+        ],
+      );
+    },
+  );
+}
+
 class _Calendar extends StatefulWidget {
-  const _Calendar(this.rows);
+  const _Calendar(this.rows, {required this.showBankHolidays});
   final List<_Datum> rows;
+  final bool showBankHolidays;
 
   @override
   State<_Calendar> createState() => _CalendarState();
@@ -804,8 +1462,12 @@ class _CalendarState extends State<_Calendar> {
                 ),
             ],
           ),
-        if (selected case final day?)
-          Text('${DateFormat.MMMd().format(day)} · ${_format(dates[day])}'),
+        if (selected case final day?) ...[
+          if (dates[day] != null)
+            Text('${DateFormat.MMMd().format(day)} · ${_format(dates[day])}'),
+          if (widget.showBankHolidays)
+            if (_bankHolidayName(day) case final holiday?) Text(holiday),
+        ],
       ],
     );
   }
@@ -819,15 +1481,20 @@ class _CalendarState extends State<_Calendar> {
     if (day < 1 || day > days) return const SizedBox.shrink();
     final date = DateTime(month.year, month.month, day);
     final value = dates[date];
+    final holiday = widget.showBankHolidays ? _bankHolidayName(date) : null;
     return Semantics(
       label:
-          '${DateFormat.MMMd().format(date)}${value == null ? '' : ', ${_format(value)}'}',
+          '${DateFormat.MMMd().format(date)}${value == null ? '' : ', ${_format(value)}'}${holiday == null ? '' : ', $holiday'}',
       selected: date == selected,
-      button: value != null,
-      onTap: value == null ? null : () => setState(() => selected = date),
+      button: value != null || holiday != null,
+      onTap: value == null && holiday == null
+          ? null
+          : () => setState(() => selected = date),
       child: ExcludeSemantics(
         child: InkWell(
-          onTap: value == null ? null : () => setState(() => selected = date),
+          onTap: value == null && holiday == null
+              ? null
+              : () => setState(() => selected = date),
           child: Container(
             alignment: Alignment.center,
             height: 36,
@@ -835,7 +1502,10 @@ class _CalendarState extends State<_Calendar> {
               color: value == null ? null : theme.colorScheme.primaryContainer,
               shape: BoxShape.circle,
             ),
-            child: Text('$day', style: theme.textTheme.bodySmall),
+            child: Text(
+              holiday == null ? '$day' : '$day •',
+              style: theme.textTheme.bodySmall,
+            ),
           ),
         ),
       ),
@@ -898,6 +1568,12 @@ class _ChartPainter extends CustomPainter {
     final numbers = data.rows
         .map((row) => _numeric(row.value))
         .whereType<double>();
+    if (_advancedChartKinds.contains(data.kind)) {
+      for (final mark in _advancedChartMarks(data, size, palette)) {
+        canvas.drawPath(mark.path, Paint()..color = mark.color);
+      }
+      return;
+    }
     if (data.kind == 'pie' || data.kind == 'donut') {
       final total = numbers
           .where((value) => value > 0)

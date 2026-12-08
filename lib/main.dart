@@ -500,6 +500,8 @@ class _ControlCenterState extends State<_ControlCenter>
   String savedDefaultPage = CompanionPage.overview;
   List<PluginPageEntry> pluginPages = const [];
   Map<String, Object> activityQuery = const {};
+  List<String> launcherOrder = const [];
+  int launcherRevision = 0;
   int navigationRevision = 0;
   int discoveryGeneration = 0;
   Timer? _discoveryTimer;
@@ -540,14 +542,22 @@ class _ControlCenterState extends State<_ControlCenter>
 
   Future<void> _restoreNavigation() async {
     final initialRevision = navigationRevision;
+    final initialLauncherRevision = launcherRevision;
     String? saved;
+    List<String>? savedOrder;
     try {
       final prefs = await SharedPreferences.getInstance();
       saved = prefs.getString(
         widget.owner.preferenceKey('default_page', widget.client.origin),
       );
+      savedOrder = prefs.getStringList(
+        widget.owner.preferenceKey('launcher_order', widget.client.origin),
+      );
     } catch (_) {}
     if (!mounted) return;
+    if (savedOrder != null && launcherRevision == initialLauncherRevision) {
+      setState(() => launcherOrder = savedOrder!);
+    }
     savedDefaultPage = saved ?? CompanionPage.overview;
     if (CompanionPage.isCore(saved) && navigationRevision == initialRevision) {
       setState(() {
@@ -593,7 +603,35 @@ class _ControlCenterState extends State<_ControlCenter>
     });
   }
 
-  Future<void> _refreshDiscovery() => _discover();
+  void _reorderLauncher(String from, String to) {
+    final order = {
+      ...launcherOrder,
+      ...CompanionPage.corePages,
+      for (final plugin in pluginPages) plugin.path,
+    }.toList();
+    final targetIndex = order.indexOf(to);
+    if (targetIndex < 0 || !order.remove(from)) return;
+    order.insert(targetIndex, from);
+    setState(() {
+      launcherRevision++;
+      launcherOrder = order;
+    });
+    final key = widget.owner.preferenceKey(
+      'launcher_order',
+      widget.client.origin,
+    );
+    unawaited(_saveLauncherOrder(key, order));
+  }
+
+  Future<void> _saveLauncherOrder(String key, List<String> order) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (!identical(launcherOrder, order)) return;
+      await prefs.setStringList(key, order);
+    } catch (_) {
+      // Keep the current layout usable when preferences are unavailable.
+    }
+  }
 
   void _setDefaultPage(String value) {
     setState(() {
@@ -621,7 +659,6 @@ class _ControlCenterState extends State<_ControlCenter>
       page = target.page;
       activityQuery = target.query;
     });
-    if (target.page == CompanionPage.more) unawaited(_refreshDiscovery());
   }
 
   bool _pageStillAvailable(PluginPageEntry entry) =>
@@ -649,10 +686,6 @@ class _ControlCenterState extends State<_ControlCenter>
       );
     } else {
       screen = switch (page) {
-        CompanionPage.overview => Overview(
-          client: client,
-          onActivity: () => _openPage(CompanionPage.activity),
-        ),
         CompanionPage.activity => Activity(
           key: ValueKey(navigationRevision),
           client: client,
@@ -661,7 +694,10 @@ class _ControlCenterState extends State<_ControlCenter>
         CompanionPage.accounts => Accounts(client: client),
         CompanionPage.plan => Planning(client: client),
         CompanionPage.insights => Insights(client: client),
-        _ => MorePages(pluginPages: pluginPages, onOpen: _openPage),
+        _ => Overview(
+          client: client,
+          onActivity: () => _openPage(CompanionPage.activity),
+        ),
       };
     }
     return Scaffold(
@@ -705,42 +741,13 @@ class _ControlCenterState extends State<_ControlCenter>
           const SizedBox(width: 6),
         ],
       ),
-      body: SafeArea(top: false, bottom: false, child: screen),
-      bottomNavigationBar: NavigationBar(
-        selectedIndex: CompanionPage.bottomIndex(page),
-        onDestinationSelected: (value) => _openPage(
-          const [
-            CompanionPage.overview,
-            CompanionPage.activity,
-            CompanionPage.accounts,
-            CompanionPage.plan,
-            CompanionPage.more,
-          ][value],
-        ),
-        destinations: const [
-          NavigationDestination(
-            icon: Icon(Icons.space_dashboard_outlined),
-            selectedIcon: Icon(Icons.space_dashboard),
-            label: 'Overview',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.receipt_long_outlined),
-            label: 'Activity',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.account_balance_wallet_outlined),
-            label: 'Accounts',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.pie_chart_outline),
-            label: 'Plan',
-          ),
-          NavigationDestination(
-            icon: Icon(Icons.more_horiz),
-            selectedIcon: Icon(Icons.more_horiz),
-            label: 'More',
-          ),
-        ],
+      body: CompanionLauncher(
+        selected: page,
+        pluginPages: pluginPages,
+        order: launcherOrder,
+        onReorder: _reorderLauncher,
+        onOpen: _openPage,
+        child: SafeArea(top: false, bottom: false, child: screen),
       ),
     );
   }

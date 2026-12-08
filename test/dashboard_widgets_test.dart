@@ -74,12 +74,171 @@ void main() {
       expect(find.bySemanticsLabel('bar chart'), findsOneWidget);
     },
   );
+  testWidgets('Sankey uses series points and supports tap and held drag', (
+    tester,
+  ) async {
+    final client = _DashboardClient();
+    addTearDown(client.dispose);
+    final layout = <String, dynamic>{
+      'widgets': [
+        {
+          'widgetId': 'custom:composition',
+          'title': 'Flow',
+          'composition': {
+            'filterId': 'system:all',
+            'range': 'month',
+            'x': 'category',
+            'gridY': 'account',
+            'y': 'amount',
+            'components': [
+              {'kind': 'sankey', 'includeDataTable': false},
+            ],
+          },
+        },
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: savedDashboardWidgets(
+              layout: layout,
+              client: client,
+              now: DateTime(2026, 11, 28),
+              renderTemplate: (_) => null,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final chart = find.byWidgetPredicate(
+      (widget) =>
+          widget is Semantics && widget.properties.label == 'sankey chart',
+    );
+    expect(chart, findsOneWidget);
+    await tester.tap(chart);
+    await tester.pump();
+    expect(find.textContaining('Food · Checking ·'), findsOneWidget);
+    final gesture = await tester.startGesture(tester.getCenter(chart));
+    await tester.pump(const Duration(milliseconds: 600));
+    await gesture.moveBy(const Offset(0, 20));
+    await tester.pump();
+    expect(find.textContaining('Food · Checking ·'), findsOneWidget);
+    await gesture.up();
+  });
+
+  testWidgets('recurring calendar reads dashboard view model items', (
+    tester,
+  ) async {
+    final client = _DashboardClient();
+    addTearDown(client.dispose);
+    final layout = <String, dynamic>{
+      'widgets': [
+        {
+          'widgetId': 'recurring-calendar',
+          'title': 'Recurring Calendar',
+          'config': {'showBankHolidays': true},
+        },
+      ],
+    };
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: savedDashboardWidgets(
+              layout: layout,
+              client: client,
+              now: DateTime(2026, 11, 28),
+              renderTemplate: (_) => null,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(client.requests, contains('/dashboard'));
+    await tester.tap(find.text('30').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Example payment'), findsOneWidget);
+    expect(find.text('Expected'), findsOneWidget);
+    expect(find.text('Pending series'), findsNothing);
+    await tester.tap(find.text('27').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Pending fact'), findsOneWidget);
+    await tester.tap(find.text('15').first);
+    await tester.pumpAndSettle();
+    expect(find.text('Historical deposit'), findsOneWidget);
+    await tester.tap(find.text('26 •'));
+    await tester.pumpAndSettle();
+    expect(find.text('Thanksgiving Day'), findsOneWidget);
+  });
+  testWidgets(
+    'renders server calendar entries and honors the deposit setting',
+    (tester) async {
+      final client = _DashboardClient()..hasCalendarApi = true;
+      addTearDown(client.dispose);
+
+      Future<void> showCalendar({required bool showDeposits}) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: ListView(
+                children: savedDashboardWidgets(
+                  layout: {
+                    'widgets': [
+                      {
+                        'widgetId': 'recurring-calendar',
+                        'title': 'Recurring Calendar',
+                        'config': {'showDeposits': showDeposits},
+                      },
+                    ],
+                  },
+                  client: client,
+                  now: DateTime(2026, 11, 28),
+                  renderTemplate: (_) => null,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+      }
+
+      await showCalendar(showDeposits: true);
+      expect(client.calendarQueries, [
+        {'from': '2026-11-01', 'to': '2026-11-30'},
+      ]);
+      expect(client.requests, isNot(contains('/dashboard')));
+      expect(client.requests, isNot(contains('/transactions')));
+      await tester.tap(find.text('29').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Employer payroll'), findsOneWidget);
+      expect(find.text('Expected deposit'), findsOneWidget);
+      expect(find.text(r'$2,500.00'), findsOneWidget);
+      expect(find.text('Studio Music'), findsOneWidget);
+
+      await showCalendar(showDeposits: false);
+      await tester.tap(find.text('29').first);
+      await tester.pumpAndSettle();
+      expect(find.text('Employer payroll'), findsNothing);
+      expect(find.text('Studio Music'), findsOneWidget);
+      await tester.tap(find.byTooltip('Next month'));
+      await tester.pumpAndSettle();
+      expect(client.calendarQueries.last, {
+        'from': '2026-12-01',
+        'to': '2026-12-31',
+      });
+    },
+  );
 }
 
 class _DashboardClient extends GreenhouseClient {
   bool failSeries = false;
   final requests = <String>[];
   final seriesBodies = <Json>[];
+  bool hasCalendarApi = false;
+  final calendarQueries = <Map<String, Object>?>[];
   final layout = <String, dynamic>{
     'tabs': [
       {'id': 'food', 'title': 'Food'},
@@ -138,7 +297,86 @@ class _DashboardClient extends GreenhouseClient {
     Map<String, Object>? query,
   }) async {
     requests.add(path);
+    if (path == '/insights/recurring-calendar') {
+      if (!hasCalendarApi) {
+        throw const GreenhouseException('Not found', statusCode: 404);
+      }
+      calendarQueries.add(query);
+      return {
+        'items': [
+          {
+            'seriesId': 'music',
+            'date': '2026-11-29',
+            'merchant': 'Studio Music',
+            'amount': {'amount': '-1299', 'currency': 'USD'},
+            'transactionId': 'music',
+            'direction': 'outgoing',
+            'status': 'expected',
+          },
+          {
+            'seriesId': 'deposit:payroll',
+            'date': '2026-11-29',
+            'merchant': 'Employer payroll',
+            'amount': {'amount': '250000', 'currency': 'USD'},
+            'transactionId': 'deposit',
+            'direction': 'incoming',
+            'status': 'expected',
+          },
+        ],
+      };
+    }
     if (path == '/dashboard/layout') return layout;
+    if (path == '/transactions' && query?['recurrence'] == 'recurring') {
+      return {
+        'items': [
+          {
+            'recurrence': 'recurring',
+            'recurringSeriesId': 'pending-series',
+            'transaction': {
+              'id': 'pending-fact',
+              'date': '2026-11-27',
+              'merchantName': 'Pending fact',
+              'status': 'pending',
+              'amount': {'amount': '-1000', 'currency': 'USD'},
+            },
+          },
+          {
+            'transaction': {
+              'id': 'deposit',
+              'date': '2026-11-15',
+              'merchantName': 'Historical deposit',
+              'status': 'posted',
+              'amount': {'amount': '25000', 'currency': 'USD'},
+            },
+          },
+        ],
+        'nextCursor': null,
+      };
+    }
+    if (path == '/dashboard') {
+      return {
+        'widgets': [
+          {
+            'widgetId': 'recurring-calendar',
+            'data': {
+              'items': [
+                {
+                  'merchant': 'Example payment',
+                  'nextExpectedDate': '2026-11-30',
+                  'latestAmount': {'amount': '4212', 'currency': 'USD'},
+                },
+                {
+                  'id': 'pending-series',
+                  'merchant': 'Pending series',
+                  'nextExpectedDate': '2026-11-30',
+                  'latestAmount': {'amount': '1000', 'currency': 'USD'},
+                },
+              ],
+            },
+          },
+        ],
+      };
+    }
     if (path == '/dashboard/series') {
       expect(method, 'POST');
       seriesBodies.add(body!);
@@ -149,7 +387,7 @@ class _DashboardClient extends GreenhouseClient {
       return {
         'total': total,
         'points': [
-          {'key': 'Food', 'amount': total, 'count': 2},
+          {'key': 'Food', 'group': 'Checking', 'amount': total, 'count': 2},
         ],
       };
     }

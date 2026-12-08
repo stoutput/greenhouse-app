@@ -225,6 +225,74 @@ class _CashFlow extends StatelessWidget {
   }
 }
 
+class _InteractiveTrend extends StatefulWidget {
+  const _InteractiveTrend(
+    this.points, {
+    required this.color,
+    required this.label,
+    required this.height,
+  });
+  final List<TrendPoint> points;
+  final Color color;
+  final String label;
+  final double height;
+
+  @override
+  State<_InteractiveTrend> createState() => _InteractiveTrendState();
+}
+
+class _InteractiveTrendState extends State<_InteractiveTrend> {
+  TrendPoint? selected;
+  @override
+  void didUpdateWidget(covariant _InteractiveTrend oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.points != widget.points) selected = null;
+  }
+
+  void select(Offset position, double width) {
+    final points = widget.points.where((point) => point.value != null).toList();
+    if (points.isEmpty || width <= 0) return;
+    final first = widget.points.first.date;
+    final span = widget.points.last.date.difference(first).inSeconds;
+    double x(TrendPoint point) => span <= 0
+        ? width / 2
+        : 3 + point.date.difference(first).inSeconds / span * (width - 6);
+    points.sort(
+      (a, b) =>
+          (x(a) - position.dx).abs().compareTo((x(b) - position.dx).abs()),
+    );
+    setState(() => selected = points.first);
+  }
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+    builder: (context, constraints) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTapUp: (event) => select(event.localPosition, constraints.maxWidth),
+          onLongPressStart: (event) =>
+              select(event.localPosition, constraints.maxWidth),
+          onLongPressMoveUpdate: (event) =>
+              select(event.localPosition, constraints.maxWidth),
+          onLongPressEnd: (_) => setState(() => selected = null),
+          child: TrendChart(
+            widget.points,
+            color: widget.color,
+            label: widget.label,
+            height: widget.height,
+          ),
+        ),
+        if (selected case final point?)
+          Text(
+            '${DateFormat.yMMMd().format(point.date)} · ${money({'amount': point.value!.round().toString(), 'currency': 'USD'})}',
+          ),
+      ],
+    ),
+  );
+}
+
 class _NetWorth extends StatefulWidget {
   const _NetWorth(this.client, this.picture);
   final GreenhouseClient client;
@@ -361,7 +429,7 @@ class _NetWorthState extends State<_NetWorth> {
             ),
             const SizedBox(height: 9),
             if (hasHistory)
-              TrendChart(
+              _InteractiveTrend(
                 points,
                 color: colors.primary,
                 label: side == null

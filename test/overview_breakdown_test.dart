@@ -4,6 +4,7 @@ import 'package:greenhouse/finance_widgets.dart';
 import 'package:greenhouse/greenhouse_client.dart';
 import 'package:greenhouse/greenhouse_theme.dart';
 import 'package:greenhouse/overview.dart';
+import 'package:greenhouse/segmented_bar.dart';
 import 'package:greenhouse/transactions.dart';
 import 'package:intl/intl.dart';
 
@@ -95,6 +96,44 @@ void main() {
     final assetsPoints = tester.widget<TrendChart>(chart).points;
     expect(assetsPoints.last.value, 195000);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('holding and dragging the balance bar inspects each segment', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: SegmentedBar(
+            segments: [
+              BalanceSegment(
+                id: 'in',
+                label: 'Assets',
+                value: BigInt.one,
+                amount: r'$1.00',
+              ),
+              BalanceSegment(
+                id: 'out',
+                label: 'Liabilities',
+                value: BigInt.one,
+                amount: r'$1.00',
+              ),
+            ],
+            onSelect: (_) => fail('Inspection must preserve the current view'),
+          ),
+        ),
+      ),
+    );
+    final bar = tester.getRect(find.byType(SegmentedBar));
+    final drag = await tester.startGesture(bar.topLeft + const Offset(24, 22));
+    await tester.pump(const Duration(milliseconds: 600));
+    expect(find.text(r'Assets · $1.00'), findsOneWidget);
+    await drag.moveTo(bar.topRight + const Offset(-24, 22));
+    await tester.pump();
+    expect(find.text(r'Liabilities · $1.00'), findsOneWidget);
+    await drag.up();
+    await tester.pump();
+    expect(find.text(r'Liabilities · $1.00'), findsNothing);
   });
 
   testWidgets('cash flow identifies the month, directions and posted net', (

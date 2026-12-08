@@ -2,16 +2,22 @@
 
 This Flutter app is the Android-first companion for a self-hosted [GreenHouse](https://github.com/stoutput/greenhouse) instance. The source also includes an iOS target. The initial release workflow builds Android.
 
-The app covers the financial overview, transaction search and annotation, account balances and renaming, spending plan review, recurring payments and spending insights, and the notification inbox. Owner setup, provider enrollment and repair, imports, and plugin administration are handled in the web app.
+The app covers the financial overview, transaction search and annotation, bank accounts, spending plans, recurring payments and spending insights, and the notification inbox. Instance setup, provider enrollment and repair, imports, and plugin administration are handled in the web app.
 
 In **Activity**, scroll to load the next page of transactions. Use **Filters and sort** to narrow the list by account, category, status, review state, date, amount, direction, or recurrence.
 
-**Overview** shows custom widgets placed on the server dashboard, including widgets on dashboard tabs. Build and edit them in GreenHouse web. Mobile renders text, totals, plant summaries, calendars, tables, and common charts. Other visualizations show their underlying values in a list when the data is available.
+In **Accounts**, swipe across the institutions to choose which accounts to see. Owners and admins can rename and refresh connections, or open Accounts in the browser to add or reconnect an institution.
+
+In **Plan**, choose a budget and month to see spending, allowances, and pending charges. Owners and admins can create budgets, edit groups and categories, and move allowance between groups. Adjustments can apply to one month or to the recurring plan.
+
+Swipe up on the bottom navigation bar or tap its handle to see all pages. Touch and hold an icon, then drag it to another position. The first four available pages appear in the collapsed bar. GreenHouse saves the order for this account and instance on this device.
+
+**Overview** shows custom widgets placed on the server dashboard, including widgets on dashboard tabs. Build and edit them in GreenHouse web. Tap a chart to inspect a value, or touch and hold while dragging across the chart. The recurring calendar shows posted, pending, and expected expenses and deposits by month. An updated GreenHouse server supplies calendar forecasts to both the browser and mobile app.
 
 
 ## Dynamic plugin pages
 
-Installed plugins can contribute pages without an app release. The app negotiates UI versions and component capabilities with `GET /api/v1/ui/navigation`, lists available pages under **More**, and offers them as per-device default pages. Each page is fetched from `GET /api/v1/ui/pages/:installationId/:pageId`, with declared queries and actions sent back to the server. A host-owned renderer draws sections, text, notices, images, facts, collections, searchable pickers, dialogs, disclosures, search, forms, buttons, collection details and links; financial calculations and ranking stay on the server. Pages that require a newer app show an update notice. Supported pages honor server read-only state, household roles, privacy-sensitive components, form drafts, validation errors and resource invalidation. Existing `/cards` default-page preferences and deep links migrate through the navigation response's `legacyPaths`.
+Installed plugins can contribute pages without an app release. The app negotiates UI versions and component capabilities with `GET /api/v1/ui/navigation`, lists available pages in the slide-up navigation menu, and offers them as per-device default pages. Each page is fetched from `GET /api/v1/ui/pages/:installationId/:pageId`, with declared queries and actions sent back to the server. A host-owned renderer draws sections, text, notices, images, facts, collections, searchable pickers, dialogs, disclosures, search, forms, buttons, collection details and links; financial calculations and ranking stay on the server. Pages that require a newer app show an update notice. Supported pages honor server read-only state, household roles, privacy-sensitive components, form drafts, validation errors and resource invalidation. Existing `/cards` default-page preferences and deep links migrate through the navigation response's `legacyPaths`.
 
 Ambient daylight and moonlight are enabled by default. Turn them off under **Settings → Appearance**.
 The subtle rays use the device clock for a decorative day/night cycle, without requesting location

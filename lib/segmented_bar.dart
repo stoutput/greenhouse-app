@@ -13,7 +13,7 @@ class BalanceSegment {
   final String amount;
 }
 
-class SegmentedBar extends StatelessWidget {
+class SegmentedBar extends StatefulWidget {
   const SegmentedBar({
     required this.segments,
     required this.onSelect,
@@ -25,7 +25,15 @@ class SegmentedBar extends StatelessWidget {
   final String? selectedId;
 
   @override
+  State<SegmentedBar> createState() => _SegmentedBarState();
+}
+
+class _SegmentedBarState extends State<SegmentedBar> {
+  String? inspectedId;
+
+  @override
   Widget build(BuildContext context) {
+    final segments = widget.segments;
     final theme = Theme.of(context);
     final palette = theme.brightness == Brightness.dark
         ? const [
@@ -54,30 +62,88 @@ class SegmentedBar extends StatelessWidget {
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (segments.isNotEmpty)
-          ExcludeSemantics(
-            child: SizedBox(
-              height: 44,
-              child: Row(
+          LayoutBuilder(
+            builder: (context, constraints) {
+              final flexes = [
+                for (final value in values)
+                  if (total == 0)
+                    1
+                  else if (value == 0)
+                    0
+                  else
+                    (value / total * 10000).round().clamp(1, 10000),
+              ];
+              final flexTotal = flexes.fold<int>(0, (sum, flex) => sum + flex);
+
+              void inspect(Offset position) {
+                if (position.dx < 0 || position.dx >= constraints.maxWidth) {
+                  setState(() => inspectedId = null);
+                  return;
+                }
+                var target = position.dx / constraints.maxWidth * flexTotal;
+                for (final (index, flex) in flexes.indexed) {
+                  if (target < flex) {
+                    final id = segments[index].id;
+                    if (inspectedId != id) setState(() => inspectedId = id);
+                    return;
+                  }
+                  target -= flex;
+                }
+              }
+
+              final inspected = segments
+                  .where((segment) => segment.id == inspectedId)
+                  .firstOrNull;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  for (var i = 0; i < segments.length; i++)
-                    if (total == 0 || values[i] > 0)
-                      Expanded(
-                        flex: total == 0
-                            ? 1
-                            : (values[i] / total * 10000).round().clamp(
-                                1,
-                                10000,
-                              ),
-                        child: InkWell(
-                          onTap: () => onSelect(segments[i].id),
-                          child: Center(
-                            child: Container(height: 12, color: color(i)),
+                  ExcludeSemantics(
+                    child: MouseRegion(
+                      onHover: (event) => inspect(event.localPosition),
+                      onExit: (_) => setState(() => inspectedId = null),
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onLongPressStart: (event) =>
+                            inspect(event.localPosition),
+                        onLongPressMoveUpdate: (event) =>
+                            inspect(event.localPosition),
+                        onLongPressEnd: (_) =>
+                            setState(() => inspectedId = null),
+                        onLongPressCancel: () =>
+                            setState(() => inspectedId = null),
+                        child: SizedBox(
+                          height: 44,
+                          child: Row(
+                            children: [
+                              for (final (index, flex) in flexes.indexed)
+                                if (flex > 0)
+                                  Expanded(
+                                    flex: flex,
+                                    child: InkWell(
+                                      onTap: () =>
+                                          widget.onSelect(segments[index].id),
+                                      child: Center(
+                                        child: Container(
+                                          height: 12,
+                                          color: color(index),
+                                        ),
+                                      ),
+                                    ),
+                                  ),
+                            ],
                           ),
                         ),
                       ),
+                    ),
+                  ),
+                  if (inspected != null)
+                    Text(
+                      '${inspected.label} · ${inspected.amount}',
+                      style: theme.textTheme.bodySmall,
+                    ),
                 ],
-              ),
-            ),
+              );
+            },
           ),
         SizedBox(
           width: double.infinity,
@@ -89,12 +155,12 @@ class SegmentedBar extends StatelessWidget {
               for (var i = 0; i < segments.length; i++)
                 Semantics(
                   button: true,
-                  selected: selectedId == segments[i].id,
+                  selected: widget.selectedId == segments[i].id,
                   child: InkWell(
-                    onTap: () => onSelect(segments[i].id),
+                    onTap: () => widget.onSelect(segments[i].id),
                     child: Container(
                       decoration: BoxDecoration(
-                        color: selectedId == segments[i].id
+                        color: widget.selectedId == segments[i].id
                             ? theme.colorScheme.primaryContainer
                             : Colors.transparent,
                         borderRadius: BorderRadius.circular(8),

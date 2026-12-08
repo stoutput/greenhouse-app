@@ -143,12 +143,14 @@ void main() {
     );
   });
 
-  testWidgets('More lists Insights and navigation pages, disabling updates', (
+  testWidgets('launcher expands over the page and reorders icons by dragging', (
     tester,
   ) async {
     var opened = '';
+    var order = <String>[];
+    final cards = _entry();
     final pages = [
-      _entry(),
+      cards,
       _entry(
         pageId: 'old-page',
         title: 'Old page',
@@ -159,19 +161,58 @@ void main() {
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: MorePages(pluginPages: pages, onOpen: (page) => opened = page),
+          body: StatefulBuilder(
+            builder: (context, setState) => CompanionLauncher(
+              selected: CompanionPage.overview,
+              pluginPages: pages,
+              order: order,
+              onOpen: (page) => opened = page,
+              onReorder: (from, to) {
+                expect(from, cards.path);
+                expect(to, CompanionPage.overview);
+                setState(() => order = [from, to]);
+              },
+              child: const Align(
+                alignment: Alignment.topCenter,
+                child: Text('Current page'),
+              ),
+            ),
+          ),
         ),
       ),
     );
+    expect(find.text('Cards'), findsNothing);
+    expect(find.text('More'), findsNothing);
+    await tester.drag(find.byTooltip('Show all pages'), const Offset(0, -180));
+    await tester.pumpAndSettle();
+    expect(find.text('Current page'), findsOneWidget);
     expect(find.text('Insights'), findsOneWidget);
     expect(find.text('Cards'), findsOneWidget);
     expect(find.text('Old page'), findsOneWidget);
-    expect(find.text('Update GreenHouse to open this page.'), findsOneWidget);
-    await tester.tap(find.text('Insights'));
-    expect(opened, CompanionPage.insights);
-    await tester.tap(find.text('Cards'));
-    expect(opened, pluginPagePath('install-1', 'wallet'));
+    expect(
+      find.byTooltip('Update GreenHouse to open this page.'),
+      findsOneWidget,
+    );
     await tester.tap(find.text('Old page'));
-    expect(opened, pluginPagePath('install-1', 'wallet'));
+    expect(opened, isEmpty);
+
+    final first = tester.getCenter(
+      find.byKey(const ValueKey('launcher:overview')),
+    );
+    final cardsTile = find.byKey(ValueKey('launcher:${cards.path}'));
+    final drag = await tester.startGesture(tester.getCenter(cardsTile));
+    await tester.pump(const Duration(milliseconds: 600));
+    await drag.moveTo(first);
+    await tester.pump();
+    await drag.up();
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(cardsTile), first);
+
+    await tester.drag(find.byTooltip('Hide pages'), const Offset(0, 180));
+    await tester.pumpAndSettle();
+    expect(find.text('Insights'), findsNothing);
+    expect(find.text('Cards'), findsOneWidget);
+    await tester.tap(find.text('Cards'));
+    expect(opened, cards.path);
   });
 }

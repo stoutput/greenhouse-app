@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'chart_cursor.dart';
 import 'dashboard_widgets.dart';
 import 'finance_widgets.dart';
 import 'greenhouse_client.dart';
@@ -69,25 +70,42 @@ class Overview extends StatelessWidget {
             style: Theme.of(context).textTheme.headlineMedium,
           ),
           const SizedBox(height: 16),
-          _NetWorth(client, picture),
-          const SectionTitle('Cash flow'),
-          _CashFlow(summary: summary, month: now),
-          SectionTitle(
-            'Recent activity',
-            action: TextButton(
-              onPressed: onActivity,
-              child: const Text('View all'),
-            ),
-          ),
-          recent(),
           ...savedDashboardWidgets(
             layout: layout,
             client: client,
             now: now,
-            renderTemplate: (definition) => switch (definition['widgetId']) {
-              'net-worth' => _NetWorth(client, picture),
-              'recent-transactions' => recent(),
-              _ => null,
+            defaults: const [
+              {'widgetId': 'net-worth'},
+              {'widgetId': 'month-summary', 'title': 'Cash flow'},
+              {'widgetId': 'recent-transactions', 'title': 'Recent activity'},
+            ],
+            renderTemplate: (definition) {
+              final id = definition['widgetId'];
+              final title = label(definition['title'], '');
+              final config = object(definition['config']);
+              final content = switch (id) {
+                'net-worth' => _NetWorth(client, picture),
+                'month-summary' when config['range'] != 'last-30-days' =>
+                  _CashFlow(summary: summary, month: now),
+                'recent-transactions' => recent(),
+                _ => null,
+              };
+              if (content == null || title.isEmpty) return content;
+              return Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  SectionTitle(
+                    title,
+                    action: id == 'recent-transactions'
+                        ? TextButton(
+                            onPressed: onActivity,
+                            child: const Text('View all'),
+                          )
+                        : null,
+                  ),
+                  content,
+                ],
+              );
             },
           ),
           if (layoutError != null)
@@ -95,7 +113,7 @@ class Overview extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  const Text('Could not load custom widgets.'),
+                  const Text('Could not load the dashboard layout.'),
                   Text(errorMessage(layoutError)),
                   TextButton(onPressed: reload, child: const Text('Try again')),
                 ],
@@ -243,10 +261,14 @@ class _InteractiveTrend extends StatefulWidget {
 
 class _InteractiveTrendState extends State<_InteractiveTrend> {
   TrendPoint? selected;
+  Offset? cursor;
   @override
   void didUpdateWidget(covariant _InteractiveTrend oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.points != widget.points) selected = null;
+    if (oldWidget.points != widget.points) {
+      selected = null;
+      cursor = null;
+    }
   }
 
   void select(Offset position, double width) {
@@ -261,35 +283,40 @@ class _InteractiveTrendState extends State<_InteractiveTrend> {
       (a, b) =>
           (x(a) - position.dx).abs().compareTo((x(b) - position.dx).abs()),
     );
-    setState(() => selected = points.first);
+    setState(() {
+      selected = points.first;
+      cursor = Offset(x(points.first), position.dy);
+    });
   }
 
   @override
   Widget build(BuildContext context) => LayoutBuilder(
-    builder: (context, constraints) => Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTapUp: (event) => select(event.localPosition, constraints.maxWidth),
-          onLongPressStart: (event) =>
-              select(event.localPosition, constraints.maxWidth),
-          onLongPressMoveUpdate: (event) =>
-              select(event.localPosition, constraints.maxWidth),
-          onLongPressEnd: (_) => setState(() => selected = null),
-          child: TrendChart(
-            widget.points,
-            color: widget.color,
-            label: widget.label,
-            height: widget.height,
+    builder: (context, constraints) {
+      void inspect(Offset position) => select(position, constraints.maxWidth);
+      final point = selected;
+      return ChartCursor(
+        position: cursor,
+        value: point == null
+            ? ''
+            : '${DateFormat.yMMMd().format(point.date)} · ${money({'amount': point.value!.round().toString(), 'currency': 'USD'})}',
+        onMove: inspect,
+        child: MouseRegion(
+          onHover: (event) => inspect(event.localPosition),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (event) => inspect(event.localPosition),
+            onLongPressStart: (event) => inspect(event.localPosition),
+            onLongPressMoveUpdate: (event) => inspect(event.localPosition),
+            child: TrendChart(
+              widget.points,
+              color: widget.color,
+              label: widget.label,
+              height: widget.height,
+            ),
           ),
         ),
-        if (selected case final point?)
-          Text(
-            '${DateFormat.yMMMd().format(point.date)} · ${money({'amount': point.value!.round().toString(), 'currency': 'USD'})}',
-          ),
-      ],
-    ),
+      );
+    },
   );
 }
 

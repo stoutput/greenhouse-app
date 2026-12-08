@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'chart_cursor.dart';
+
 class BalanceSegment {
   const BalanceSegment({
     required this.id,
@@ -30,6 +32,7 @@ class SegmentedBar extends StatefulWidget {
 
 class _SegmentedBarState extends State<SegmentedBar> {
   String? inspectedId;
+  Offset? cursor;
 
   @override
   Widget build(BuildContext context) {
@@ -76,15 +79,17 @@ class _SegmentedBarState extends State<SegmentedBar> {
               final flexTotal = flexes.fold<int>(0, (sum, flex) => sum + flex);
 
               void inspect(Offset position) {
-                if (position.dx < 0 || position.dx >= constraints.maxWidth) {
-                  setState(() => inspectedId = null);
-                  return;
-                }
-                var target = position.dx / constraints.maxWidth * flexTotal;
+                final width = constraints.maxWidth;
+                if (width <= 0) return;
+                final x = position.dx.clamp(0.0, width - 0.001);
+                var target = x / width * flexTotal;
                 for (final (index, flex) in flexes.indexed) {
                   if (target < flex) {
                     final id = segments[index].id;
-                    if (inspectedId != id) setState(() => inspectedId = id);
+                    setState(() {
+                      inspectedId = id;
+                      cursor = Offset(x, position.dy);
+                    });
                     return;
                   }
                   target -= flex;
@@ -94,54 +99,45 @@ class _SegmentedBarState extends State<SegmentedBar> {
               final inspected = segments
                   .where((segment) => segment.id == inspectedId)
                   .firstOrNull;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  ExcludeSemantics(
-                    child: MouseRegion(
-                      onHover: (event) => inspect(event.localPosition),
-                      onExit: (_) => setState(() => inspectedId = null),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onLongPressStart: (event) =>
-                            inspect(event.localPosition),
-                        onLongPressMoveUpdate: (event) =>
-                            inspect(event.localPosition),
-                        onLongPressEnd: (_) =>
-                            setState(() => inspectedId = null),
-                        onLongPressCancel: () =>
-                            setState(() => inspectedId = null),
-                        child: SizedBox(
-                          height: 44,
-                          child: Row(
-                            children: [
-                              for (final (index, flex) in flexes.indexed)
-                                if (flex > 0)
-                                  Expanded(
-                                    flex: flex,
-                                    child: InkWell(
-                                      onTap: () =>
-                                          widget.onSelect(segments[index].id),
-                                      child: Center(
-                                        child: Container(
-                                          height: 12,
-                                          color: color(index),
-                                        ),
+              return ChartCursor(
+                position: inspected == null ? null : cursor,
+                value: inspected == null
+                    ? ''
+                    : '${inspected.label} · ${inspected.amount}',
+                onMove: inspect,
+                child: ExcludeSemantics(
+                  child: MouseRegion(
+                    onHover: (event) => inspect(event.localPosition),
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.opaque,
+                      onLongPressStart: (event) => inspect(event.localPosition),
+                      onLongPressMoveUpdate: (event) =>
+                          inspect(event.localPosition),
+                      child: SizedBox(
+                        height: 44,
+                        child: Row(
+                          children: [
+                            for (final (index, flex) in flexes.indexed)
+                              if (flex > 0)
+                                Expanded(
+                                  flex: flex,
+                                  child: InkWell(
+                                    onTap: () =>
+                                        widget.onSelect(segments[index].id),
+                                    child: Center(
+                                      child: Container(
+                                        height: 12,
+                                        color: color(index),
                                       ),
                                     ),
                                   ),
-                            ],
-                          ),
+                                ),
+                          ],
                         ),
                       ),
                     ),
                   ),
-                  if (inspected != null)
-                    Text(
-                      '${inspected.label} · ${inspected.amount}',
-                      style: theme.textTheme.bodySmall,
-                    ),
-                ],
+                ),
               );
             },
           ),

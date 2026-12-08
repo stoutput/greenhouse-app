@@ -101,25 +101,35 @@ void main() {
   testWidgets('holding and dragging the balance bar inspects each segment', (
     tester,
   ) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
     await tester.pumpWidget(
       MaterialApp(
         home: Scaffold(
-          body: SegmentedBar(
-            segments: [
-              BalanceSegment(
-                id: 'in',
-                label: 'Assets',
-                value: BigInt.one,
-                amount: r'$1.00',
+          body: ListView(
+            children: [
+              SegmentedBar(
+                segments: [
+                  BalanceSegment(
+                    id: 'in',
+                    label: 'Assets',
+                    value: BigInt.one,
+                    amount: r'$1.00',
+                  ),
+                  BalanceSegment(
+                    id: 'out',
+                    label: 'Liabilities',
+                    value: BigInt.one,
+                    amount: r'$1.00',
+                  ),
+                ],
+                onSelect: (_) =>
+                    fail('Inspection must preserve the current view'),
               ),
-              BalanceSegment(
-                id: 'out',
-                label: 'Liabilities',
-                value: BigInt.one,
-                amount: r'$1.00',
-              ),
+              const SizedBox(height: 1000),
             ],
-            onSelect: (_) => fail('Inspection must preserve the current view'),
           ),
         ),
       ),
@@ -133,7 +143,20 @@ void main() {
     expect(find.text(r'Liabilities · $1.00'), findsOneWidget);
     await drag.up();
     await tester.pump();
-    expect(find.text(r'Liabilities · $1.00'), findsNothing);
+    expect(find.text(r'Liabilities · $1.00'), findsOneWidget);
+
+    final marker = find.byKey(const ValueKey('chart-value-marker'));
+    final tooltip = tester.getRect(find.text(r'Liabilities · $1.00'));
+    expect(tooltip.left, greaterThanOrEqualTo(bar.left));
+    expect(tooltip.right, lessThanOrEqualTo(bar.right));
+    await tester.drag(marker, const Offset(-250, 0));
+    await tester.pump();
+    expect(find.text(r'Assets · $1.00'), findsOneWidget);
+
+    await tester.drag(marker, const Offset(0, -120));
+    await tester.pumpAndSettle();
+    final scroll = tester.state<ScrollableState>(find.byType(Scrollable));
+    expect(scroll.position.pixels, greaterThan(0));
   });
 
   testWidgets('cash flow identifies the month, directions and posted net', (

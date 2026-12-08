@@ -29,6 +29,91 @@ void main() {
     },
   );
 
+  testWidgets('places native cards once with their saved dashboard neighbors', (
+    tester,
+  ) async {
+    await tester.binding.setSurfaceSize(const Size(480, 1650));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final client = _DashboardClient();
+    addTearDown(client.dispose);
+    client.layout['widgets'] = [
+      {'widgetId': 'net-worth', 'title': 'Growth Trajectory', 'position': 0},
+      {
+        'widgetId': 'custom:composition',
+        'title': 'Household Notes',
+        'position': 1,
+        'composition': {
+          'components': [
+            {'kind': 'text', 'text': 'Household note'},
+          ],
+        },
+      },
+      {'widgetId': 'month-summary', 'title': 'This Month', 'position': 2},
+      {
+        'widgetId': 'custom:composition',
+        'title': 'Duplicate Growth',
+        'position': 3,
+        'composition': {
+          'components': [
+            {'kind': 'template', 'templateId': 'net-worth'},
+          ],
+        },
+      },
+      {
+        'widgetId': 'month-summary',
+        'title': 'Last 30 Days',
+        'position': 4,
+        'config': {'range': 'last-30-days'},
+      },
+      {
+        'widgetId': 'recent-transactions',
+        'title': 'Household Activity',
+        'tabId': 'food',
+        'position': 5,
+      },
+      {
+        'widgetId': 'custom:composition',
+        'title': 'Activity and Notes',
+        'tabId': 'food',
+        'position': 6,
+        'composition': {
+          'components': [
+            {'kind': 'template', 'templateId': 'recent-transactions'},
+            {'kind': 'text', 'text': 'Activity notes'},
+          ],
+        },
+      },
+    ];
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Overview(client: client, onActivity: () {}),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
+    expect(find.text('Duplicate Growth'), findsNothing);
+    expect(find.text('Cash flow'), findsNothing);
+    expect(find.text('Recent activity'), findsNothing);
+    expect(find.text('Custom widgets'), findsNothing);
+    expect(find.text('Food'), findsOneWidget);
+    expect(find.text('Activity notes'), findsOneWidget);
+    for (final (before, after) in [
+      ('Growth Trajectory', 'Household Notes'),
+      ('Household Notes', 'This Month'),
+      ('This Month', 'Last 30 Days'),
+      ('Last 30 Days', 'Food'),
+      ('Food', 'Household Activity'),
+      ('Household Activity', 'Activity and Notes'),
+    ]) {
+      expect(
+        tester.getTopLeft(find.text(before)).dy,
+        lessThan(tester.getTopLeft(find.text(after)).dy),
+      );
+    }
+  });
+
   testWidgets(
     'uses a saved filter and shows an isolated retry for series data',
     (tester) async {
@@ -231,6 +316,57 @@ void main() {
       });
     },
   );
+  testWidgets('loads standalone and composed recurring transaction lists', (
+    tester,
+  ) async {
+    final client = _DashboardClient()..hasCalendarApi = true;
+    addTearDown(client.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: ListView(
+            children: savedDashboardWidgets(
+              layout: {
+                'widgets': [
+                  {
+                    'widgetId': 'recurring-transactions',
+                    'title': 'Recurring Transactions',
+                  },
+                  {
+                    'widgetId': 'custom:recurring',
+                    'title': 'Recurring expenses',
+                    'composition': {
+                      'components': [
+                        {
+                          'kind': 'template',
+                          'templateId': 'recurring-transactions',
+                          'templateConfig': {'showDeposits': false},
+                        },
+                      ],
+                    },
+                  },
+                ],
+              },
+              client: client,
+              now: DateTime(2026, 11, 28),
+              renderTemplate: (_) => null,
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Recurring Transactions'), findsOneWidget);
+    expect(find.text('Recurring expenses'), findsOneWidget);
+    expect(find.text('Studio Music'), findsNWidgets(2));
+    expect(find.text('Monthly expense · Next Nov 29'), findsNWidgets(2));
+    expect(find.text('Employer payroll'), findsOneWidget);
+    expect(find.text('Recurring deposit · Next Nov 29'), findsOneWidget);
+    expect(client.calendarQueries, hasLength(1));
+    await tester.tap(find.text('Employer payroll'));
+    await tester.pumpAndSettle();
+    expect(client.activityQueries.last?['recurringTransactionId'], 'deposit');
+  });
 }
 
 class _DashboardClient extends GreenhouseClient {
@@ -239,6 +375,7 @@ class _DashboardClient extends GreenhouseClient {
   final seriesBodies = <Json>[];
   bool hasCalendarApi = false;
   final calendarQueries = <Map<String, Object>?>[];
+  final activityQueries = <Map<String, Object>?>[];
   final layout = <String, dynamic>{
     'tabs': [
       {'id': 'food', 'title': 'Food'},
@@ -297,6 +434,22 @@ class _DashboardClient extends GreenhouseClient {
     Map<String, Object>? query,
   }) async {
     requests.add(path);
+    if (path == '/transactions') activityQueries.add(query);
+    if (path == '/insights') {
+      return {
+        'insights': {
+          'recurringPayments': [
+            {
+              'merchant': 'Studio Music',
+              'cadence': 'monthly',
+              'nextExpectedDate': '2026-11-29',
+              'latestAmount': {'amount': '1299', 'currency': 'USD'},
+              'evidenceTransactionIds': ['music'],
+            },
+          ],
+        },
+      };
+    }
     if (path == '/insights/recurring-calendar') {
       if (!hasCalendarApi) {
         throw const GreenhouseException('Not found', statusCode: 404);

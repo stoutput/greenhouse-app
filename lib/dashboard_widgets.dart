@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 
+import 'chart_cursor.dart';
 import 'finance_widgets.dart';
 import 'greenhouse_client.dart';
 import 'greenhouse_theme.dart';
@@ -44,23 +45,67 @@ List<Widget> savedDashboardWidgets({
   required GreenhouseClient client,
   required DateTime now,
   required Widget? Function(Json definition) renderTemplate,
+  List<Json> defaults = const [],
 }) {
+  final defaultIds = defaults.map((widget) => widget['widgetId']).toSet();
   final widgets =
       objects(layout['widgets']).where((widget) {
         final id = label(widget['widgetId'], '');
-        return widget['composition'] is Json ||
+        return defaultIds.contains(id) ||
+            widget['composition'] is Json ||
             widget['pluginId'] != null ||
             id.startsWith('custom:') ||
             id == 'account-balances' ||
+            id == 'recurring-transactions' ||
             id == 'recurring-calendar';
       }).toList()..sort(
         (left, right) => (left['position'] as int? ?? 0).compareTo(
           right['position'] as int? ?? 0,
         ),
       );
-  if (widgets.isEmpty) return [];
   final tabs = objects(layout['tabs']);
   final knownTabs = tabs.map((tab) => tab['id']).toSet();
+  final placements = [
+    for (final widget in widgets)
+      if (!knownTabs.contains(widget['tabId'])) widget,
+    for (final tab in tabs)
+      for (final widget in widgets)
+        if (widget['tabId'] == tab['id']) widget,
+  ];
+  Iterable<Object?> nativeTemplates(Json widget) sync* {
+    final composition = object(widget['composition']);
+    if (composition.isEmpty) {
+      yield widget['widgetId'];
+    } else {
+      for (final component in objects(composition['components'])) {
+        if (component['kind'] == 'template') yield component['templateId'];
+      }
+    }
+  }
+
+  final supplied = <Object?>{};
+  final seenStandalone = <(Object, bool)>{};
+  final unique = <Json>[];
+  for (final widget in placements) {
+    final equivalents = nativeTemplates(widget).where(defaultIds.contains);
+    if (widget['unavailable'] != true) {
+      supplied.addAll(equivalents);
+      final components = objects(object(widget['composition'])['components']);
+      final standalone = components.length <= 1
+          ? equivalents.firstOrNull
+          : null;
+      if (standalone != null) {
+        final config = object(
+          components.firstOrNull?['templateConfig'] ?? widget['config'],
+        );
+        final last30Days =
+            standalone == 'month-summary' && config['range'] == 'last-30-days';
+        if (!seenStandalone.add((standalone, last30Days))) continue;
+      }
+    }
+    unique.add(widget);
+  }
+
   Widget card(Json widget) => _SavedWidget(
     key: ObjectKey(widget),
     client: client,
@@ -70,13 +115,14 @@ List<Widget> savedDashboardWidgets({
     renderTemplate: renderTemplate,
   );
   return [
-    const SectionTitle('Custom widgets'),
-    for (final widget in widgets)
+    for (final widget in defaults)
+      if (!supplied.contains(widget['widgetId'])) card(widget),
+    for (final widget in unique)
       if (!knownTabs.contains(widget['tabId'])) card(widget),
     for (final tab in tabs)
-      if (widgets.any((widget) => widget['tabId'] == tab['id'])) ...[
+      if (unique.any((widget) => widget['tabId'] == tab['id'])) ...[
         SectionTitle(label(tab['title'])),
-        for (final widget in widgets)
+        for (final widget in unique)
           if (widget['tabId'] == tab['id']) card(widget),
       ],
   ];
@@ -110,6 +156,7 @@ class _SavedWidget extends StatelessWidget {
       final template = <String, dynamic>{
         ...definition,
         'widgetId': spec['templateId'],
+        'title': '',
         'config': {
           ...object(spec['templateConfig'] ?? definition['config']),
           'includeDataTable': spec['includeDataTable'] != false,
@@ -117,20 +164,36 @@ class _SavedWidget extends StatelessWidget {
         if (spec['templateConfig'] != null) 'filters': <String, dynamic>{},
       };
       if (renderTemplate(template) case final native?) return native;
-      if (spec['templateId'] == 'recurring-calendar') {
-        return _RecurringCalendar(
-          client: client,
-          now: now,
-          showDeposits: object(template['config'])['showDeposits'] != false,
-          showBankHolidays:
-              object(template['config'])['showBankHolidays'] == true,
-        );
+      if (recurringTemplate(template, source) case final recurring?) {
+        return recurring;
       }
-      return _WidgetContent(load: () => source.legacy(template));
+      return _WidgetContent(
+        load: () => source.legacy(template),
+        content: _Visualization.new,
+      );
     }
     return _WidgetContent(
       load: () => source.component(spec, composition, query),
+      content: _Visualization.new,
     );
+  }
+
+  Widget? recurringTemplate(Json template, _WidgetData source) {
+    final config = object(template['config']);
+    final showDeposits = config['showDeposits'] != false;
+    return switch (template['widgetId']) {
+      'recurring-calendar' => _RecurringCalendar(
+        client: client,
+        now: now,
+        showDeposits: showDeposits,
+        showBankHolidays: config['showBankHolidays'] == true,
+      ),
+      'recurring-transactions' => _RecurringTransactions(
+        client: client,
+        load: () => source.recurringTransactions(showDeposits: showDeposits),
+      ),
+      _ => null,
+    };
   }
 
   @override
@@ -148,6 +211,14 @@ class _SavedWidget extends StatelessWidget {
         ? null
         : <String, dynamic>{...filter, ..._dateBounds(composition, now)};
     final specs = objects(composition['components']);
+    if (composition.isEmpty && definition['unavailable'] != true) {
+      if (renderTemplate(definition) case final native?) {
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: native,
+        );
+      }
+    }
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
       child: Panel(
@@ -161,18 +232,12 @@ class _SavedWidget extends StatelessWidget {
             const SizedBox(height: 10),
             if (definition['unavailable'] == true)
               const Text('This widget is currently unavailable.')
-            else if (composition.isEmpty &&
-                definition['widgetId'] == 'recurring-calendar')
-              _RecurringCalendar(
-                client: client,
-                now: now,
-                showDeposits:
-                    object(definition['config'])['showDeposits'] != false,
-                showBankHolidays:
-                    object(definition['config'])['showBankHolidays'] == true,
-              )
             else if (composition.isEmpty)
-              _WidgetContent(load: () => source.legacy(definition))
+              recurringTemplate(definition, source) ??
+                  _WidgetContent(
+                    load: () => source.legacy(definition),
+                    content: _Visualization.new,
+                  )
             else if (specs.isEmpty)
               const Text('This widget has no components.')
             else
@@ -253,6 +318,83 @@ class _WidgetData {
       });
 
   Future<Json> get(String path) => cached(path, () => client.request(path));
+
+  Future<List<_RecurringSchedule>> recurringTransactions({
+    required bool showDeposits,
+  }) async {
+    final today = isoDay(now);
+    final results = await Future.wait([
+      cached(
+        'recurring-insights:$today',
+        () => client.request(
+          '/insights',
+          query: {'from': '0001-01-01', 'to': today},
+        ),
+      ),
+      if (showDeposits) upcomingRecurringEntries(),
+    ]);
+
+    final insights = object(results.first['insights']);
+    final schedules = [
+      for (final payment in objects(insights['recurringPayments']))
+        if (payment['nextExpectedDate'] case final String date)
+          (
+            merchant: label(payment['merchant'], 'Recurring expense'),
+            date: date,
+            schedule: '${_cadenceLabel(payment['cadence'])} expense',
+            amount: payment['latestAmount'],
+            transactionId: _ids(payment['evidenceTransactionIds']).lastOrNull,
+          ),
+    ];
+    if (showDeposits) {
+      final upcoming =
+          objects(results.last['items'])
+              .where(
+                (entry) =>
+                    entry['direction'] == 'incoming' &&
+                    entry['status'] == 'expected',
+              )
+              .toList()
+            ..sort((a, b) => label(a['date']).compareTo(label(b['date'])));
+      final seen = <String>{};
+      for (final entry in upcoming) {
+        if (entry['seriesId'] case final String id when seen.add(id)) {
+          schedules.add((
+            merchant: label(entry['merchant'], 'Recurring deposit'),
+            date: label(entry['date']),
+            schedule: 'Recurring deposit',
+            amount: entry['amount'],
+            transactionId: entry['transactionId'] is String
+                ? entry['transactionId'] as String
+                : null,
+          ));
+        }
+      }
+    }
+    return schedules..sort((a, b) {
+      final byDate = a.date.compareTo(b.date);
+      return byDate == 0 ? a.merchant.compareTo(b.merchant) : byDate;
+    });
+  }
+
+  Future<Json> upcomingRecurringEntries() async {
+    final today = isoDay(now);
+    try {
+      return await cached(
+        'recurring-upcoming:$today',
+        () => client.request(
+          '/insights/recurring-calendar',
+          query: {
+            'from': today,
+            'to': isoDay(DateTime(now.year, now.month, now.day + 365)),
+          },
+        ),
+      );
+    } on GreenhouseException catch (error) {
+      if (error.statusCode == 404) return {};
+      rethrow;
+    }
+  }
 
   Future<Json> series(Json query, Object? x, Object? gridY) {
     final body = {'query': query, 'x': x, 'gridY': gridY};
@@ -594,16 +736,17 @@ class _WidgetData {
   }
 }
 
-class _WidgetContent extends StatefulWidget {
-  const _WidgetContent({required this.load});
-  final Future<_WidgetValues> Function() load;
+class _WidgetContent<T> extends StatefulWidget {
+  const _WidgetContent({required this.load, required this.content});
+  final Future<T> Function() load;
+  final Widget Function(T) content;
 
   @override
-  State<_WidgetContent> createState() => _WidgetContentState();
+  State<_WidgetContent<T>> createState() => _WidgetContentState<T>();
 }
 
-class _WidgetContentState extends State<_WidgetContent> {
-  late Future<_WidgetValues> values = widget.load();
+class _WidgetContentState<T> extends State<_WidgetContent<T>> {
+  late Future<T> values = widget.load();
 
   @override
   Widget build(BuildContext context) => FutureBuilder(
@@ -629,8 +772,85 @@ class _WidgetContentState extends State<_WidgetContent> {
           ],
         );
       }
-      return _Visualization(snapshot.requireData);
+      return widget.content(snapshot.requireData);
     },
+  );
+}
+
+typedef _RecurringSchedule = ({
+  String merchant,
+  String date,
+  String schedule,
+  Object? amount,
+  String? transactionId,
+});
+
+String _cadenceLabel(Object? cadence) => switch (cadence) {
+  'every_other_day' => 'Every other day',
+  'biweekly' => 'Every two weeks',
+  'semimonthly' => 'Twice a month',
+  'every_four_weeks' => 'Every four weeks',
+  'every_two_months' => 'Every two months',
+  'semiannual' => 'Every six months',
+  String() when cadence.isNotEmpty =>
+    '${cadence[0].toUpperCase()}${words(cadence).substring(1)}',
+  _ => 'Recurring',
+};
+
+class _RecurringTransactions extends StatelessWidget {
+  const _RecurringTransactions({required this.client, required this.load});
+
+  final GreenhouseClient client;
+  final Future<List<_RecurringSchedule>> Function() load;
+
+  void openActivity(BuildContext context, Map<String, Object> query) {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => Scaffold(
+          appBar: AppBar(title: const Text('Recurring activity')),
+          body: Activity(client: client, initialQuery: query),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => _WidgetContent(
+    load: load,
+    content: (schedules) => Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (schedules.isEmpty)
+          const Text('No recurring transactions detected yet')
+        else
+          Material(
+            type: MaterialType.transparency,
+            child: Column(
+              children: [
+                for (final row in schedules)
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(row.merchant),
+                    subtitle: Text(
+                      '${row.schedule} · Next ${humanDate(row.date)}',
+                    ),
+                    trailing: Text(moneyWithCurrency(row.amount)),
+                    onTap: switch (row.transactionId) {
+                      final id? => () => openActivity(context, {
+                        'recurringTransactionId': id,
+                      }),
+                      null => null,
+                    },
+                  ),
+              ],
+            ),
+          ),
+        TextButton(
+          onPressed: () => openActivity(context, {'recurrence': 'recurring'}),
+          child: const Text('All recurring transactions'),
+        ),
+      ],
+    ),
   );
 }
 
@@ -1245,6 +1465,7 @@ class _InteractiveChart extends StatefulWidget {
 class _InteractiveChartState extends State<_InteractiveChart> {
   List<_Datum> selected = [];
   String? selectedLabel;
+  Offset? cursor;
 
   @override
   void didUpdateWidget(covariant _InteractiveChart oldWidget) {
@@ -1252,6 +1473,7 @@ class _InteractiveChartState extends State<_InteractiveChart> {
     if (oldWidget.data != widget.data) {
       selected = [];
       selectedLabel = null;
+      cursor = null;
     }
   }
 
@@ -1260,19 +1482,29 @@ class _InteractiveChartState extends State<_InteractiveChart> {
     setState(() {
       selected = [];
       selectedLabel = null;
+      cursor = null;
     });
   }
 
-  void select(Offset position, Size size) {
+  void select(
+    Offset position,
+    Size size,
+    List<_AdvancedChartMark> marks, {
+    bool dragging = false,
+  }) {
+    if (size.isEmpty) return;
+    position = Offset(
+      position.dx.clamp(0.0, size.width - 0.001),
+      position.dy.clamp(0.0, size.height - 0.001),
+    );
     final rows = widget.data.rows
         .where((row) => _numeric(row.value) != null)
         .toList();
-    if (rows.isEmpty || size.isEmpty) return;
+    if (rows.isEmpty) return;
     _Datum? match;
     List<_Datum>? matchedRows;
     String? matchedLabel;
     if (_advancedChartKinds.contains(widget.data.kind)) {
-      final marks = _advancedChartMarks(widget.data, size, widget.palette);
       for (final mark in marks.reversed) {
         if (mark.path.contains(position) && mark.rows.isNotEmpty) {
           matchedRows = mark.rows;
@@ -1286,7 +1518,7 @@ class _InteractiveChartState extends State<_InteractiveChart> {
       final radius = math.min(size.width, size.height) * .38;
       if (delta.distance > radius + 8 ||
           (widget.data.kind == 'donut' && delta.distance < radius - 8)) {
-        clear();
+        if (!dragging) clear();
         return;
       }
       final total = positive.fold<double>(
@@ -1304,24 +1536,19 @@ class _InteractiveChartState extends State<_InteractiveChart> {
         }
       }
     } else {
-      if (position.dx < 0 ||
-          position.dx >= size.width ||
-          position.dy < 0 ||
-          position.dy >= size.height) {
-        clear();
-        return;
-      }
       final keys = widget.data.rows.map((row) => row.key).toSet().toList();
       final index = (position.dx / size.width * keys.length).floor();
       matchedRows = rows.where((row) => row.key == keys[index]).toList();
+      position = Offset((index + 0.5) * size.width / keys.length, position.dy);
     }
     if (match == null && (matchedRows == null || matchedRows.isEmpty)) {
-      clear();
+      if (!dragging) clear();
       return;
     }
     setState(() {
       selected = matchedRows ?? [match!];
       selectedLabel = matchedLabel;
+      cursor = position;
     });
   }
 
@@ -1343,64 +1570,119 @@ class _InteractiveChartState extends State<_InteractiveChart> {
   Widget build(BuildContext context) => LayoutBuilder(
     builder: (context, constraints) {
       final data = widget.data;
+      final labelHeight = MediaQuery.textScalerOf(context).scale(11) + 8;
       final height = data.kind == 'sankey'
-          ? (math.max(
-                      widget.groups.length,
-                      data.rows.map((row) => row.key).toSet().length,
-                    ) *
-                    24)
-                .clamp(128, 408)
-                .toDouble()
+          ? math.max(
+              128.0,
+              math.max(
+                    widget.groups.length,
+                    data.rows.map((row) => row.key).toSet().length,
+                  ) *
+                  labelHeight,
+            )
           : 128.0;
       final size = Size(constraints.maxWidth, height);
-      final theme = Theme.of(context);
-      return Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          MouseRegion(
-            onHover: (event) => select(event.localPosition, size),
-            onExit: (_) => clear(),
-            child: GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTapUp: (event) => select(event.localPosition, size),
-              onLongPressStart: (event) => select(event.localPosition, size),
-              onLongPressMoveUpdate: (event) =>
-                  select(event.localPosition, size),
-              onLongPressEnd: (_) => clear(),
-              onLongPressCancel: clear,
-              child: CustomPaint(
-                size: size,
-                painter: _ChartPainter(
-                  data,
-                  widget.groups,
-                  widget.colors,
-                  widget.palette,
+      final marks = _advancedChartKinds.contains(data.kind)
+          ? _advancedChartMarks(data, size, widget.palette)
+          : const <_AdvancedChartMark>[];
+      void inspect(Offset position, {bool dragging = false}) =>
+          select(position, size, marks, dragging: dragging);
+      return ChartCursor(
+        position: cursor,
+        value: [
+          ?selectedLabel,
+          for (final row in selected) describe(row),
+        ].join('\n'),
+        onMove: (position) => inspect(position, dragging: true),
+        child: MouseRegion(
+          onHover: (event) => inspect(event.localPosition, dragging: true),
+          child: GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTapUp: (event) => inspect(event.localPosition),
+            onLongPressStart: (event) => inspect(event.localPosition),
+            onLongPressMoveUpdate: (event) =>
+                inspect(event.localPosition, dragging: true),
+            child: Stack(
+              children: [
+                CustomPaint(
+                  size: size,
+                  painter: _ChartPainter(
+                    data,
+                    widget.groups,
+                    widget.colors,
+                    widget.palette,
+                    marks,
+                  ),
+                ),
+                if (data.kind == 'sankey')
+                  ..._sankeyLabels(context, size, marks, labelHeight),
+              ],
+            ),
+          ),
+        ),
+      );
+    },
+  );
+}
+
+List<Widget> _sankeyLabels(
+  BuildContext context,
+  Size size,
+  List<_AdvancedChartMark> marks,
+  double labelHeight,
+) {
+  final color = Theme.of(context).colorScheme;
+  final labels = <Widget>[];
+  final inset = math.min(10.0, size.width / 8) + 3;
+  for (final left in [true, false]) {
+    final nodes = marks
+        .where(
+          (mark) =>
+              mark.label != null &&
+              (mark.path.getBounds().center.dx < size.width / 2) == left,
+        )
+        .toList();
+    final tops = <double>[];
+    for (final node in nodes) {
+      final ideal = node.path.getBounds().center.dy - labelHeight / 2;
+      tops.add(math.max(ideal, tops.isEmpty ? 0 : tops.last + labelHeight));
+    }
+    var nextTop = size.height;
+    for (var i = nodes.length - 1; i >= 0; i--) {
+      final top = math.min(tops[i], nextTop - labelHeight);
+      nextTop = top;
+      labels.add(
+        Positioned(
+          top: top,
+          height: labelHeight,
+          width: size.width * 0.38,
+          left: left ? inset : null,
+          right: left ? null : inset,
+          child: IgnorePointer(
+            child: Align(
+              alignment: left ? Alignment.centerLeft : Alignment.centerRight,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: color.surface.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 3),
+                  child: Text(
+                    nodes[i].label!,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 11, color: color.onSurface),
+                  ),
                 ),
               ),
             ),
           ),
-          if (selected.isNotEmpty)
-            Material(
-              color: theme.colorScheme.surfaceContainerHighest,
-              borderRadius: BorderRadius.circular(8),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(
-                  horizontal: 10,
-                  vertical: 6,
-                ),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    if (selectedLabel case final label?) Text(label),
-                    for (final row in selected) Text(describe(row)),
-                  ],
-                ),
-              ),
-            ),
-        ],
+        ),
       );
-    },
-  );
+    }
+  }
+  return labels;
 }
 
 class _Calendar extends StatefulWidget {
@@ -1555,11 +1837,18 @@ class _RowsState extends State<_Rows> {
 }
 
 class _ChartPainter extends CustomPainter {
-  const _ChartPainter(this.data, this.groups, this.groupColors, this.palette);
+  const _ChartPainter(
+    this.data,
+    this.groups,
+    this.groupColors,
+    this.palette,
+    this.marks,
+  );
   final _WidgetValues data;
   final List<String> groups;
   final List<Color> groupColors;
   final List<Color> palette;
+  final List<_AdvancedChartMark> marks;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -1569,7 +1858,7 @@ class _ChartPainter extends CustomPainter {
         .map((row) => _numeric(row.value))
         .whereType<double>();
     if (_advancedChartKinds.contains(data.kind)) {
-      for (final mark in _advancedChartMarks(data, size, palette)) {
+      for (final mark in marks) {
         canvas.drawPath(mark.path, Paint()..color = mark.color);
       }
       return;

@@ -55,6 +55,14 @@ void main() {
             widget.properties.label == '${kind.replaceAll('-', ' ')} chart',
       );
       expect(chart, findsOneWidget);
+      if (kind == 'sankey') {
+        for (final label in ['Checking', 'Food']) {
+          expect(
+            find.descendant(of: chart, matching: find.text(label)),
+            findsOneWidget,
+          );
+        }
+      }
       final bounds = tester.getRect(chart);
       final point = switch (kind) {
         'scatter' => Offset(bounds.right - 8, bounds.top + 8),
@@ -66,6 +74,15 @@ void main() {
       await tester.tapAt(point);
       await tester.pump();
       expect(find.textContaining('Food · Checking ·'), findsOneWidget);
+      final marker = find.byKey(const ValueKey('chart-value-marker'));
+      expect(marker, findsOneWidget);
+      if (kind == 'scatter') {
+        final selectedPosition = tester.getRect(marker);
+        await tester.drag(marker, const Offset(-60, 0));
+        await tester.pump();
+        expect(tester.getRect(marker), selectedPosition);
+        expect(find.textContaining('Food · Checking ·'), findsOneWidget);
+      }
       expect(tester.takeException(), isNull);
     });
   }

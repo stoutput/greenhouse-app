@@ -1,3 +1,5 @@
+import 'dart:ui' show PointerDeviceKind;
+
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:greenhouse/accounts.dart';
@@ -5,22 +7,90 @@ import 'package:greenhouse/greenhouse_client.dart';
 import 'package:greenhouse/planning.dart';
 
 void main() {
-  testWidgets('selecting an institution shows its accounts', (tester) async {
-    final client = _Client();
-    addTearDown(client.dispose);
-    await tester.pumpWidget(
-      MaterialApp(
-        home: Scaffold(body: Accounts(client: client)),
-      ),
-    );
-    await tester.pumpAndSettle();
-    expect(find.text('Checking'), findsOneWidget);
-    expect(find.text('Savings'), findsNothing);
-    await tester.tap(find.text('Second bank'));
-    await tester.pumpAndSettle();
-    expect(find.text('Checking'), findsNothing);
-    expect(find.text('Savings'), findsOneWidget);
-  });
+  testWidgets(
+    'the institution scroll thumb stays visible when more fit offscreen',
+    (tester) async {
+      final client = _Client()..extraInstitution = true;
+      addTearDown(client.dispose);
+      tester.view.physicalSize = const Size(320, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: Accounts(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final scrollbar = find.byType(RawScrollbar);
+      final paint = find.descendant(
+        of: scrollbar,
+        matching: find.byWidgetPredicate(
+          (widget) =>
+              widget is CustomPaint &&
+              widget.foregroundPainter is ScrollbarPainter,
+        ),
+      );
+      final painter =
+          tester.widget<CustomPaint>(paint).foregroundPainter!
+              as ScrollbarPainter;
+      final bounds = tester.getRect(scrollbar);
+      expect(
+        painter.hitTestOnlyThumbInteractive(
+          Offset(5, bounds.height - 2),
+          PointerDeviceKind.mouse,
+        ),
+        isTrue,
+      );
+      expect(find.text('Third bank').hitTestable(), findsNothing);
+      await tester.drag(
+        find.byType(SingleChildScrollView),
+        const Offset(-140, 0),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Third bank').hitTestable(), findsOneWidget);
+      expect(
+        painter.hitTestOnlyThumbInteractive(
+          Offset(bounds.width - 5, bounds.height - 2),
+          PointerDeviceKind.mouse,
+        ),
+        isTrue,
+      );
+    },
+  );
+
+  testWidgets(
+    'selecting an institution shows its accounts, sync time, and action',
+    (tester) async {
+      final client = _Client();
+      addTearDown(client.dispose);
+      tester.view.physicalSize = const Size(320, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: Accounts(client: client)),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Checking'), findsOneWidget);
+      expect(find.text('Savings'), findsNothing);
+      expect(find.text('Up to date'), findsOneWidget);
+      expect(find.textContaining('Last synced'), findsOneWidget);
+      expect(find.text('Sync now'), findsOneWidget);
+      await tester.tap(find.text('Second bank'));
+      await tester.pumpAndSettle();
+      expect(find.text('Checking'), findsNothing);
+      expect(find.text('Savings'), findsOneWidget);
+      expect(find.text('Reconnect needed'), findsOneWidget);
+      expect(find.text('Reconnect in browser'), findsOneWidget);
+      expect(find.text('Sync now'), findsNothing);
+      expect(find.text('Your bank needs a new sign-in.'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets(
     'budget edits save the chosen month with the existing group settings',
@@ -33,6 +103,10 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
+      await tester.scrollUntilVisible(find.text('Manage budget'), 200);
+      await tester.tap(find.text('Manage budget'));
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Adjust budget'));
       await tester.tap(find.text('Adjust budget'));
       await tester.pumpAndSettle();
       await tester.enterText(
@@ -63,6 +137,9 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Manage budget'), 200);
+    await tester.tap(find.text('Manage budget'));
+    await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Move allowance'));
     await tester.tap(find.text('Move allowance'));
     await tester.pumpAndSettle();
@@ -85,6 +162,10 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Manage budget'), 200);
+    await tester.tap(find.text('Manage budget'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Build a budget'));
     await tester.tap(find.text('Build a budget'));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -123,6 +204,7 @@ void main() {
 }
 
 class _Client extends GreenhouseClient {
+  bool extraInstitution = false;
   Json? saved;
   bool twoGroups = false;
   final _owner = HouseholdIdentity.fromJson({
@@ -182,14 +264,23 @@ class _Client extends GreenhouseClient {
             'id': 'one',
             'institutionName': 'First bank',
             'health': 'healthy',
+            'lastSuccessfulSyncAt': '2026-12-08T15:30:00Z',
             'accountIds': ['a'],
           },
           {
             'id': 'two',
             'institutionName': 'Second bank',
-            'health': 'healthy',
+            'health': 'needs_auth',
+            'lastErrorMessage': 'Your bank needs a new sign-in.',
             'accountIds': ['b'],
           },
+          if (extraInstitution)
+            {
+              'id': 'three',
+              'institutionName': 'Third bank',
+              'health': 'healthy',
+              'accountIds': <String>[],
+            },
         ],
       };
     }

@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 
 import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:url_launcher/url_launcher.dart';
 
 import 'accounts.dart';
 import 'ambient_lighting.dart';
@@ -711,6 +712,7 @@ class _ControlCenterState extends State<_ControlCenter>
                 builder: (_) => _Notifications(
                   client: client,
                   revision: widget.notificationRevision,
+                  onOpenPage: _openPage,
                 ),
               ),
             ),
@@ -807,9 +809,14 @@ class _SettingsRouteState extends State<_SettingsRoute> {
 }
 
 class _Notifications extends StatefulWidget {
-  const _Notifications({required this.client, required this.revision});
+  const _Notifications({
+    required this.client,
+    required this.revision,
+    required this.onOpenPage,
+  });
   final GreenhouseClient client;
   final ValueListenable<int> revision;
+  final ValueChanged<String> onOpenPage;
 
   @override
   State<_Notifications> createState() => _NotificationsState();
@@ -835,6 +842,113 @@ class _NotificationsState extends State<_Notifications> {
     }
   }
 
+  bool openingTransaction = false;
+
+  void _openPage(String page) {
+    Navigator.of(context).pop();
+    widget.onOpenPage(page);
+  }
+
+  Future<void> _openTransaction(String id) async {
+    if (openingTransaction) return;
+    setState(() => openingTransaction = true);
+    try {
+      final response = await widget.client.request(
+        '/transactions/${endpoint(id)}',
+      );
+      if (!mounted || ModalRoute.of(context)?.isCurrent != true) return;
+      final row = object(response['view']);
+      if (object(row['transaction']).isEmpty) {
+        showMessage(context, 'This transaction is no longer available.');
+        return;
+      }
+      await openTransaction(context, widget.client, row);
+    } catch (error) {
+      if (mounted) showMessage(context, errorMessage(error));
+    } finally {
+      if (mounted) setState(() => openingTransaction = false);
+    }
+  }
+
+  Future<void> _openWeb(String path, {String? accountId}) async {
+    final origin = widget.client.origin;
+    if (origin == null) return;
+    final url = origin.replace(
+      path: path,
+      queryParameters: accountId == null ? null : {'accountId': accountId},
+    );
+    try {
+      if (await launchUrl(url, mode: LaunchMode.externalApplication)) return;
+    } catch (_) {
+      // Report an unavailable browser and a failed launch the same way.
+    }
+    if (mounted) {
+      showMessage(context, 'Could not open GreenHouse in your browser.');
+    }
+  }
+
+  List<(String, VoidCallback?)> _actions(Json item) {
+    final actions = <(String, VoidCallback?)>[];
+    final canOpenWeb = widget.client.origin != null;
+    var hasUpdateAction = false;
+    for (final action in objects(item['actions'])) {
+      final kind = action['kind'];
+      if (kind == 'open_software_update' ||
+          kind == 'ignore_software_version' ||
+          kind == 'retry_update_check') {
+        if (canOpenWeb &&
+            !hasUpdateAction &&
+            widget.client.permissions.canManageSharedFinances) {
+          actions.add(('Open updates in browser', () => _openWeb('/settings')));
+          hasUpdateAction = true;
+        }
+        continue;
+      }
+      if (kind != 'navigate') continue;
+      final raw = label(action['path'], '');
+      final title = label(action['label'], '');
+      final uri = Uri.tryParse(raw);
+      if (title.isEmpty ||
+          uri == null ||
+          !raw.startsWith('/') ||
+          uri.hasAuthority ||
+          uri.hasScheme ||
+          uri.hasFragment) {
+        continue;
+      }
+      if (!uri.hasQuery) {
+        switch (uri.pathSegments) {
+          case ['transactions']:
+            actions.add((title, () => _openPage(CompanionPage.activity)));
+          case ['transactions', final id]
+              when id.isNotEmpty &&
+                  id != '.' &&
+                  id != '..' &&
+                  !id.contains('/'):
+            actions.add((
+              title,
+              openingTransaction ? null : () => _openTransaction(id),
+            ));
+          case ['accounts']:
+            actions.add((title, () => _openPage(CompanionPage.accounts)));
+          case ['plugins'] || ['settings'] when canOpenWeb:
+            actions.add((title, () => _openWeb(uri.path)));
+        }
+      } else if (uri.path == '/accounts' &&
+          uri.queryParametersAll.length == 1) {
+        final accountId = uri.queryParametersAll['accountId']?.singleOrNull;
+        if (accountId != null && accountId.isNotEmpty) {
+          actions.add(
+            canOpenWeb && widget.client.permissions.canManageSharedFinances
+                ? (title, () => _openWeb('/accounts', accountId: accountId))
+                : ('Open Accounts', () => _openPage(CompanionPage.accounts)),
+          );
+        }
+      }
+    }
+    return actions;
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(title: const Text('Notifications')),
@@ -849,30 +963,83 @@ class _NotificationsState extends State<_Notifications> {
             Eyebrow('${data['unreadCount'] ?? items.length} unread'),
             const SizedBox(height: 12),
             if (items.isEmpty)
-              const Panel(child: Text('You’re all caught up.')),
+              Panel(
+                child: Row(
+                  children: [
+                    Icon(
+                      Icons.notifications_none_rounded,
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                    const SizedBox(width: 12),
+                    const Expanded(child: Text('You’re all caught up.')),
+                  ],
+                ),
+              ),
             for (final item in items) ...[
               Panel(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Eyebrow(humanDate(item['createdAt'])),
-                    const SizedBox(height: 5),
-                    Text(
-                      label(item['title'], 'Notification'),
-                      style: Theme.of(context).textTheme.titleMedium,
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Icon(
+                          item['isPersistent'] == true
+                              ? Icons.info_outline_rounded
+                              : Icons.notifications_active_outlined,
+                          size: 20,
+                          color: Theme.of(context).colorScheme.primary,
+                        ),
+                        const SizedBox(width: 10),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                label(item['title'], 'Notification'),
+                                style: Theme.of(context).textTheme.titleMedium,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                humanDate(item['createdAt']),
+                                style: Theme.of(context).textTheme.bodySmall
+                                    ?.copyWith(
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .onSurfaceVariant,
+                                    ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ],
                     ),
                     if (item['explanation'] != null) ...[
                       const SizedBox(height: 5),
                       Text(label(item['explanation'])),
                     ],
-                    if (item['isPersistent'] != true &&
-                        widget.client.permissions.canAcknowledgeNotifications)
-                      TextButton(
-                        onPressed: acknowledging == null
-                            ? () => acknowledge(item, reload)
-                            : null,
-                        child: const Text('Mark as read'),
-                      ),
+                    Wrap(
+                      spacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        for (final (title, run) in _actions(item))
+                          FilledButton.tonal(
+                            onPressed: run,
+                            child: Text(title),
+                          ),
+                        if (item['isPersistent'] != true &&
+                            widget
+                                .client
+                                .permissions
+                                .canAcknowledgeNotifications)
+                          TextButton(
+                            onPressed: acknowledging == null
+                                ? () => acknowledge(item, reload)
+                                : null,
+                            child: const Text('Mark as read'),
+                          ),
+                      ],
+                    ),
                   ],
                 ),
               ),

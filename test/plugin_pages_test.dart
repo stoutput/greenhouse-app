@@ -70,6 +70,11 @@ class _CanonicalTransport implements PluginPageTransport {
   Future<PluginQueryResult> runQuery(String queryId, Json input) async {
     queries.add((queryId, input));
     switch (queryId) {
+      case 'wallet':
+        return PluginQueryResult(
+          data: resources['wallet']?.data,
+          revision: resources['wallet']?.revision ?? '',
+        );
       case 'entries':
         if (pendingEntriesRefresh != null) {
           return pendingEntriesRefresh!.future;
@@ -165,6 +170,21 @@ class _CanonicalTransport implements PluginPageTransport {
       resources['entries'] = PluginResourceState(
         data: {'items': entries, 'total': entries.length, 'hasMore': false},
         revision: '3',
+      );
+    }
+    if (actionId == 'create') {
+      final items = [
+        ...pluginItems(resources['wallet']?.data),
+        {'id': 'new-card', 'title': input['displayName']},
+      ];
+      resources['wallet'] = PluginResourceState(
+        data: {'items': items, 'total': items.length, 'hasMore': false},
+        revision: 'w2',
+      );
+      return const PluginMutationResult(
+        data: {},
+        revision: 'w2',
+        invalidatedResources: ['wallet'],
       );
     }
     if (actionId == 'benefits') {
@@ -676,6 +696,15 @@ void main() {
     expect(find.text('Card 1'), findsWidgets);
     expect(find.text('Card 6'), findsOneWidget);
     expect(find.text('Details'), findsNothing);
+    final stack = find.byKey(const ValueKey('card-stack-scroll-wallet'));
+    final picker = find.byKey(const ValueKey('picker-purchase-picker'));
+    expect(
+      tester.getTopLeft(find.text('Your wallet')).dy -
+          tester.getBottomRight(picker).dy,
+      lessThanOrEqualTo(16),
+    );
+    expect(tester.getBottomRight(stack).dy, closeTo(600, 1));
+    expect(tester.getSize(stack).height, greaterThan(360));
 
     await _reveal(tester, find.text('Card 6'));
     await tester.pumpAndSettle();
@@ -797,29 +826,64 @@ void main() {
     },
   );
 
-  testWidgets('manual entry stays inside an initially closed disclosure', (
+  testWidgets('the back card opens and saves the manual-card dialog', (
     tester,
   ) async {
     final transport = _cardsTransport();
     await tester.pumpWidget(_body(transport));
     await tester.pumpAndSettle();
-    expect(find.text('Card name'), findsNothing);
-    final disclosure = find.byKey(const ValueKey('disclosure-add-disclosure'));
-    await _reveal(tester, disclosure);
-    await tester.tap(
-      find
-          .descendant(of: disclosure, matching: find.text('Add manual card'))
-          .first,
+    final add = find.byKey(const ValueKey('wallet-add-icon'));
+    final firstCard = find.byKey(
+      const ValueKey('card-transform-wallet:card-1'),
     );
+    expect(tester.getCenter(add).dy, lessThan(tester.getTopLeft(firstCard).dy));
+    expect(
+      find.byKey(const ValueKey('disclosure-add-disclosure')),
+      findsNothing,
+    );
+    expect(find.text('Card name'), findsNothing);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    final name = find
+        .descendant(of: dialog, matching: find.byType(TextField))
+        .first;
+    await tester.enterText(name, 'Manual rewards card');
+    await tester.tap(find.byKey(const ValueKey('save-add')));
+    await tester.pumpAndSettle();
+    expect(transport.actions.single.$1, 'create');
+    expect(transport.actions.single.$2['displayName'], 'Manual rewards card');
+    expect(transport.actions.single.$3, 'w1');
+    expect(dialog, findsNothing);
+    expect(find.text('Manual rewards card'), findsOneWidget);
+  });
+
+  testWidgets('an empty wallet offers the add card only to managers', (
+    tester,
+  ) async {
+    final transport = _CanonicalTransport(
+      spec: _fixture('cards-page-spec.json'),
+      resources: {},
+    );
+    await tester.pumpWidget(_body(transport));
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(find.byKey(const ValueKey('wallet-add-card'))).height,
+      96,
+    );
+    await tester.tap(find.byKey(const ValueKey('wallet-add-icon')));
     await tester.pumpAndSettle();
     expect(find.text('Card name'), findsOneWidget);
-    await tester.tap(
-      find
-          .descendant(of: disclosure, matching: find.text('Add manual card'))
-          .first,
-    );
+    await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
-    expect(find.text('Card name'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(_body(transport, allowAdminActions: false));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('wallet-add-icon')), findsNothing);
+    expect(
+      find.text('Add a credit card account or a manual card to begin.'),
+      findsOneWidget,
+    );
   });
 
   testWidgets(
@@ -1715,7 +1779,8 @@ void main() {
       expect(lift(sixth), closeTo(0, .2));
       await scrollTo(spacing * .25);
       expect(lift(fifth), closeTo(6, .2));
-      expect(informationOpacity(fifth), closeTo(.5, .02));
+      expect(informationOpacity(fifth), 1);
+      expect(informationOpacity(sixth), 1);
       expect(lift(sixth), closeTo(0, .2));
       await scrollTo(spacing * .5);
       expect(lift(fifth), closeTo(0, .2));
@@ -1725,6 +1790,20 @@ void main() {
       expect(lift(sixth), closeTo(6, .2));
     },
   );
+
+  testWidgets('one saved card and the add card fit in a compact stack', (
+    tester,
+  ) async {
+    await tester.pumpWidget(_body(_cardsTransport()));
+    await tester.pumpAndSettle();
+    final stack = find.byKey(const ValueKey('card-stack-scroll-wallet'));
+    final card = find.byKey(const ValueKey('card-transform-wallet:card-1'));
+    expect(
+      tester.getSize(stack).height,
+      closeTo(tester.getSize(card).height * (1 + .35 * .65) + 12, .1),
+    );
+    expect(find.text('Private card'), findsOneWidget);
+  });
 
   testWidgets('a short wallet scrolls when dragging the cards', (tester) async {
     final transport = _CanonicalTransport(
@@ -1743,7 +1822,7 @@ void main() {
         ),
       },
     );
-    await tester.pumpWidget(_body(transport));
+    await tester.pumpWidget(_body(transport, allowAdminActions: false));
     await tester.pumpAndSettle();
     final stack = find.byKey(const ValueKey('card-stack-scroll-wallet'));
     final scroll = tester
@@ -1754,8 +1833,13 @@ void main() {
     final first = find.byKey(const ValueKey('card-transform-wallet:first'));
     final second = find.byKey(const ValueKey('card-transform-wallet:second'));
     final size = tester.getSize(first);
+    expect(tester.getSize(stack).height, closeTo(size.height * 1.35 + 12, .1));
     expect(size.width / size.height, closeTo(1.586, .01));
     expect(scroll.maxScrollExtent, greaterThan(0));
+    expect(
+      tester.getBottomRight(second).dy,
+      lessThanOrEqualTo(tester.getBottomRight(stack).dy),
+    );
     expect(
       tester.widget<Transform>(first).transform.getTranslation().y,
       closeTo(-12, .2),

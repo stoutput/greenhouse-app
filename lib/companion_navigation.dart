@@ -239,9 +239,7 @@ class _CompanionLauncherState extends State<CompanionLauncher>
               width: 50,
               height: 32,
               decoration: ShapeDecoration(
-                color: selected
-                    ? colors.secondaryContainer
-                    : Colors.transparent,
+                color: selected ? colors.primaryContainer : Colors.transparent,
                 shape: const StadiumBorder(),
               ),
               child: Icon(
@@ -250,7 +248,7 @@ class _CompanionLauncherState extends State<CompanionLauncher>
                 color: !item.available
                     ? colors.onSurface.withValues(alpha: 0.38)
                     : selected
-                    ? colors.onSecondaryContainer
+                    ? colors.onPrimaryContainer
                     : colors.onSurfaceVariant,
               ),
             ),
@@ -262,7 +260,10 @@ class _CompanionLauncherState extends State<CompanionLauncher>
                 style: Theme.of(context).textTheme.labelSmall?.copyWith(
                   color: !item.available
                       ? colors.onSurface.withValues(alpha: 0.38)
-                      : colors.onSurface,
+                      : selected
+                      ? colors.primary
+                      : colors.onSurfaceVariant,
+                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
                 ),
                 maxLines: 1,
                 overflow: TextOverflow.ellipsis,
@@ -320,6 +321,11 @@ class _CompanionLauncherState extends State<CompanionLauncher>
     final bottom = MediaQuery.paddingOf(context).bottom;
     final colors = Theme.of(context).colorScheme;
     final items = _items;
+    final visibleItems = items.where((item) => item.available).take(4).toList();
+    final selectedBeyondDock = items
+        .where((item) => item.available)
+        .skip(4)
+        .any((item) => item.id == widget.selected);
     return LayoutBuilder(
       builder: (context, constraints) {
         final dock = _dockHeight + bottom;
@@ -360,9 +366,11 @@ class _CompanionLauncherState extends State<CompanionLauncher>
                     height: dock + travel * _slide.value,
                     child: Material(
                       color: colors.surfaceContainer,
-                      elevation: 8,
-                      borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(22),
+                      shape: RoundedRectangleBorder(
+                        borderRadius: const BorderRadius.vertical(
+                          top: Radius.circular(22),
+                        ),
+                        side: BorderSide(color: colors.outlineVariant),
                       ),
                       clipBehavior: Clip.antiAlias,
                       child: GestureDetector(
@@ -400,7 +408,9 @@ class _CompanionLauncherState extends State<CompanionLauncher>
                                         width: 34,
                                         height: 4,
                                         decoration: BoxDecoration(
-                                          color: colors.outline,
+                                          color: selectedBeyondDock
+                                              ? colors.primary
+                                              : colors.outline,
                                           borderRadius: BorderRadius.circular(
                                             2,
                                           ),
@@ -430,12 +440,7 @@ class _CompanionLauncherState extends State<CompanionLauncher>
                                       )
                                     : Row(
                                         children: [
-                                          for (final item
-                                              in items
-                                                  .where(
-                                                    (item) => item.available,
-                                                  )
-                                                  .take(4))
+                                          for (final item in visibleItems)
                                             Expanded(child: _tile(item)),
                                         ],
                                       ),

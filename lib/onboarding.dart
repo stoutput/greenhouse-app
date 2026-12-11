@@ -185,7 +185,10 @@ class _EntryScreenState extends State<EntryScreen> {
                       ),
                   ],
                   const SizedBox(height: 24),
-                  Text('Enter an address', style: theme.textTheme.titleMedium),
+                  Text(
+                    'Or enter an address',
+                    style: theme.textTheme.titleMedium,
+                  ),
                   const SizedBox(height: 8),
                   TextField(
                     controller: address,
@@ -406,7 +409,7 @@ class _EntryBanner extends StatelessWidget {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Eyebrow(connecting ? 'Your own instance' : 'Owner access'),
+                Eyebrow(connecting ? 'Your own instance' : 'Account access'),
                 const SizedBox(height: 14),
                 Text(
                   connecting ? 'Find your\nGreenHouse' : 'Welcome back',
@@ -416,7 +419,7 @@ class _EntryBanner extends StatelessWidget {
                 Text(
                   connecting
                       ? 'Connect to the server that holds your accounts, budgets, and activity.'
-                      : 'Sign in with your GreenHouse owner account.',
+                      : 'Sign in with your GreenHouse account.',
                   style: theme.textTheme.bodyMedium?.copyWith(
                     color: colors.onSurfaceVariant,
                   ),

@@ -52,6 +52,8 @@ void main() {
     expect(find.text('Closed loan'), findsNothing);
     expect(find.text('Garden Bank · ••4321'), findsOneWidget);
 
+    await tester.drag(find.byType(ListView).first, const Offset(0, -180));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Garden Loan'));
     await tester.pumpAndSettle();
     expect(find.text('Account activity'), findsOneWidget);

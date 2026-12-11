@@ -22,6 +22,8 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(client.queries, hasLength(1));
+    expect(find.text('NOV 27'), findsOneWidget);
+    expect(find.textContaining('Nov 27 ·'), findsNothing);
     expect(find.text('Load more'), findsNothing);
 
     final scrollable = find.byType(Scrollable).first;
@@ -114,6 +116,7 @@ void main() {
     await tester.tap(find.text('Apply filters'));
     await tester.pumpAndSettle();
 
+    expect(find.text('2'), findsOneWidget);
     expect(client.queries.last, {
       'limit': '40',
       'accountIds': ['checking', 'savings'],

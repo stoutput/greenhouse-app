@@ -67,9 +67,9 @@ class Overview extends StatelessWidget {
           const SizedBox(height: 6),
           Text(
             'Your financial picture',
-            style: Theme.of(context).textTheme.headlineMedium,
+            style: Theme.of(context).textTheme.headlineLarge,
           ),
-          const SizedBox(height: 16),
+          const SizedBox(height: 22),
           ...savedDashboardWidgets(
             layout: layout,
             client: client,
@@ -443,16 +443,35 @@ class _NetWorthState extends State<_NetWorth> {
             ],
           ),
           borderRadius: BorderRadius.circular(24),
-          border: Border.all(color: colors.outlineVariant),
         ),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Eyebrow(side == null ? 'Net worth' : 'Net balance'),
-            const SizedBox(height: 6),
-            Text(
-              money(side == null ? picture['netWorth'] : breakdown[side]),
-              style: theme.textTheme.displaySmall,
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Eyebrow(side == null ? 'Net worth' : 'Net balance'),
+                      const SizedBox(height: 6),
+                      Text(
+                        money(
+                          side == null ? picture['netWorth'] : breakdown[side],
+                        ),
+                        style: theme.textTheme.displaySmall,
+                      ),
+                    ],
+                  ),
+                ),
+                if (side != null)
+                  IconButton(
+                    onPressed: () => _showSide(null),
+                    tooltip: 'Back to assets and liabilities',
+                    icon: const Icon(Icons.arrow_back),
+                  ),
+              ],
             ),
             const SizedBox(height: 9),
             if (hasHistory)
@@ -498,21 +517,6 @@ class _NetWorthState extends State<_NetWorth> {
             ),
             if (hasBreakdown) ...[
               const SizedBox(height: 16),
-              SizedBox(
-                height: 48,
-                child: side == null
-                    ? null
-                    : TextButton.icon(
-                        onPressed: () => _showSide(null),
-                        icon: const Icon(Icons.arrow_back),
-                        label: Semantics(
-                          label: 'Back to assets and liabilities',
-                          child: Text(
-                            side == 'assets' ? 'Assets' : 'Liabilities',
-                          ),
-                        ),
-                      ),
-              ),
               ClipRect(
                 child: AnimatedSwitcher(
                   key: ValueKey(MediaQuery.disableAnimationsOf(context)),

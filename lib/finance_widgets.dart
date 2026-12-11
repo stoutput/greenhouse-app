@@ -88,7 +88,8 @@ class SectionTitle extends StatelessWidget {
 
 class FinanceList extends StatelessWidget {
   const FinanceList({required this.children, this.onRefresh, super.key})
-    : itemCount = null,
+    : slivers = null,
+      itemCount = null,
       itemBuilder = null,
       controller = null;
 
@@ -98,9 +99,17 @@ class FinanceList extends StatelessWidget {
     this.controller,
     this.onRefresh,
     super.key,
-  }) : children = null;
+  }) : children = null,
+       slivers = null;
+
+  const FinanceList.slivers({required this.slivers, this.onRefresh, super.key})
+    : children = null,
+      itemCount = null,
+      itemBuilder = null,
+      controller = null;
 
   final List<Widget>? children;
+  final List<Widget>? slivers;
   final int? itemCount;
   final IndexedWidgetBuilder? itemBuilder;
   final ScrollController? controller;
@@ -110,7 +119,17 @@ class FinanceList extends StatelessWidget {
   Widget build(BuildContext context) {
     const physics = AlwaysScrollableScrollPhysics();
     const padding = EdgeInsets.fromLTRB(18, 10, 18, 28);
-    final list = itemBuilder == null
+    final list = slivers != null
+        ? CustomScrollView(
+            physics: physics,
+            slivers: [
+              SliverPadding(
+                padding: padding.copyWith(bottom: 0),
+                sliver: SliverMainAxisGroup(slivers: slivers!),
+              ),
+            ],
+          )
+        : itemBuilder == null
         ? ListView(physics: physics, padding: padding, children: children!)
         : ListView.builder(
             controller: controller,

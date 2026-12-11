@@ -6,16 +6,20 @@ The app covers the financial overview, transaction search and annotation, bank a
 
 In **Activity**, scroll to load the next page of transactions. Use **Filters and sort** to narrow the list by account, category, status, review state, date, amount, direction, or recurrence.
 
-In **Accounts**, swipe across the institutions to choose which accounts to see. Owners and admins can rename and refresh connections, or open Accounts in the browser to add or reconnect an institution.
+In **Accounts**, swipe across the institution icons to choose which accounts to see. The selected institution shows its connection status and last successful sync. Owners and admins can sync from this screen, rename the connection from its options menu, or open Accounts in the browser to add or reconnect an institution.
 
-In **Plan**, choose a budget and month to see spending, allowances, and pending charges. Owners and admins can create budgets, edit groups and categories, and move allowance between groups. Adjustments can apply to one month or to the recurring plan.
+In **Plan**, choose a budget and month to see what’s left for everyday spending. Open **Budget breakdown** for totals. Owners and admins can use **Manage budget** to create budgets, edit groups and categories, or move allowance between groups. Adjustments can apply to one month or to the recurring plan.
 
 Swipe up on the bottom navigation bar or tap its handle to see all pages. Touch and hold an icon, then drag it to another position. The first four available pages appear in the collapsed bar. GreenHouse saves the order for this account and instance on this device.
 
 **Overview** shows saved dashboard widgets alongside native widgets. Build and edit your dashboard in GreenHouse web. Tap or hold a chart to show a value, then drag the vertical marker to explore the chart. The recurring calendar shows posted, pending, and expected expenses and deposits by month. An updated GreenHouse server supplies calendar forecasts to both the browser and mobile app.
 
 
+In **Notifications**, use the action on an alert to open its transaction or account. Connection repairs and server administration open in your browser.
+
 ## Dynamic plugin pages
+
+In **Cards**, tap the circled plus at the back of the wallet to add a manual card. Scroll the wallet to reach more cards.
 
 Installed plugins can contribute pages without an app release. The app negotiates UI versions and component capabilities with `GET /api/v1/ui/navigation`, lists available pages in the slide-up navigation menu, and offers them as per-device default pages. Each page is fetched from `GET /api/v1/ui/pages/:installationId/:pageId`, with declared queries and actions sent back to the server. A host-owned renderer draws sections, text, notices, images, facts, collections, searchable pickers, dialogs, disclosures, search, forms, buttons, collection details and links; financial calculations and ranking stay on the server. Pages that require a newer app show an update notice. Supported pages honor server read-only state, household roles, privacy-sensitive components, form drafts, validation errors and resource invalidation. Existing `/cards` default-page preferences and deep links migrate through the navigation response's `legacyPaths`.
 

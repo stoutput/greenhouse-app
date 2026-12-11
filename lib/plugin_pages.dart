@@ -522,6 +522,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
   bool _active = true;
   final Map<String, GlobalKey> _cardKeys = {};
   final Map<String, GlobalKey> _stackViewportKeys = {};
+  final Map<String, double> _stackFocusTargets = {};
   final Map<String, String> _cardResources = {};
   final Map<String, double> _cardFocus = {};
   bool _focusScheduled = false;
@@ -582,6 +583,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     appending.clear();
     _cardKeys.clear();
     _stackViewportKeys.clear();
+    _stackFocusTargets.clear();
     _cardResources.clear();
     _cardFocus.clear();
     _closeOverlays();
@@ -978,8 +980,9 @@ class _PluginPageBodyState extends State<PluginPageBody> {
   Future<void> _submitForm(
     Json form,
     Json action,
-    _RenderContext context,
-  ) async {
+    _RenderContext context, {
+    VoidCallback? onSaved,
+  }) async {
     final formId = label(form['id'], '');
     if (!_validateForm(form, formId)) return;
     final draft = <String, dynamic>{};
@@ -993,6 +996,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
       context.withForm(formId),
       extraInput: draft,
       formId: formId,
+      onSaved: onSaved,
     );
   }
 
@@ -1002,6 +1006,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     _RenderContext renderContext, {
     Json extraInput = const {},
     String? formId,
+    VoidCallback? onSaved,
   }) async {
     final actionId = label(action['id'], '');
     if (actionId.isEmpty || mutationPending) return;
@@ -1106,6 +1111,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
         refresh();
       }
       if (!mounted) return;
+      onSaved?.call();
       showMessage(context, 'Saved.');
     } on GreenhouseException catch (caught) {
       if (!_stillCurrent() || interaction != _interactionGeneration) return;
@@ -1203,7 +1209,13 @@ class _PluginPageBodyState extends State<PluginPageBody> {
         );
     final header = <Widget>[
       if (page.title.isNotEmpty)
-        Text(page.title, style: Theme.of(context).textTheme.headlineMedium),
+        Semantics(
+          header: true,
+          child: Text(
+            page.title,
+            style: Theme.of(context).textTheme.headlineMedium,
+          ),
+        ),
       if (widget.entry.description case final description?
           when description.isNotEmpty) ...[
         const SizedBox(height: 4),
@@ -1255,20 +1267,155 @@ class _PluginPageBodyState extends State<PluginPageBody> {
       );
     }
     _scheduleDialogs(byId);
+    if (readOnly) {
+      header.add(
+        const Panel(
+          child: Text(
+            'This page is read-only for your household role or the plugin.',
+          ),
+        ),
+      );
+    }
+    final walletPage = _walletPage(spec, byId, header);
+    if (walletPage != null) return walletPage;
     return FinanceList(
       onRefresh: _reload,
       children: [
         ...header,
-        if (readOnly)
-          const Panel(
-            child: Text(
-              'This page is read-only for your household role or the plugin.',
-            ),
-          ),
         for (final id in spec.roots)
           ..._component(byId, id, const _RenderContext(), const <String>{}, 0),
       ],
     );
+  }
+
+  Widget? _walletPage(
+    PluginPageSpec spec,
+    Map<String, Json> byId,
+    List<Widget> header,
+  ) {
+    // The Cards declaration pairs a wallet with a standalone create form.
+    // Keep the fallback disclosure for declarations that use a different layout.
+    final layout = byId['layout'];
+    final layoutChildren = layout?['children'];
+    final emptyChildren = layout?['emptyChildren'];
+    final wallet = byId['wallet'];
+    final disclosure = byId['add-disclosure'];
+    final form = byId['add'];
+    final action = _spec.action(label(form?['action'], ''));
+    if (layout?['type'] != 'collection-detail' ||
+        !spec.roots.contains('layout') ||
+        layoutChildren is! List ||
+        !layoutChildren.contains('wallet') ||
+        (emptyChildren != null &&
+            (emptyChildren is! List || emptyChildren.isNotEmpty)) ||
+        layout?['visibleWhen'] != null ||
+        wallet?['type'] != 'collection' ||
+        wallet?['presentation'] != 'overlapping-cards' ||
+        wallet?['visibleWhen'] != null ||
+        disclosure?['type'] != 'disclosure' ||
+        !spec.roots.contains('add-disclosure') ||
+        disclosure?['visibleWhen'] != null ||
+        !switch (disclosure?['children']) {
+          ['add'] => true,
+          _ => false,
+        } ||
+        form?['type'] != 'form' ||
+        form?['visibleWhen'] != null ||
+        form?['resource'] != wallet?['resource'] ||
+        action?['operation'] != 'create') {
+      return null;
+    }
+    const renderContext = _RenderContext();
+    final title = _text(wallet!['title'], renderContext);
+    final canAdd =
+        !readOnly && (action?['access'] != 'admin' || widget.allowAdminActions);
+    return FinanceList.slivers(
+      onRefresh: _reload,
+      slivers: [
+        for (final child in header) SliverToBoxAdapter(child: child),
+        for (final id in spec.roots)
+          if (id == 'layout') ...[
+            if (title.isNotEmpty)
+              SliverToBoxAdapter(
+                child: Padding(
+                  padding: const EdgeInsets.only(bottom: 8),
+                  child: Semantics(
+                    header: true,
+                    child: Text(
+                      title,
+                      style: Theme.of(context).textTheme.titleLarge,
+                    ),
+                  ),
+                ),
+              ),
+            SliverLayoutBuilder(
+              builder: (_, constraints) => SliverToBoxAdapter(
+                child: _collection(
+                  byId,
+                  wallet,
+                  renderContext,
+                  walletHeight:
+                      constraints.viewportMainAxisExtent -
+                      constraints.precedingScrollExtent,
+                  onAdd: canAdd ? () => _openAddCard(byId, form!) : null,
+                  addLabel: _text(
+                    disclosure!['title'] ?? disclosure['label'],
+                    renderContext,
+                  ),
+                ),
+              ),
+            ),
+          ] else if (id != 'add-disclosure')
+            for (final child in _component(
+              byId,
+              id,
+              renderContext,
+              const {},
+              0,
+            ))
+              SliverToBoxAdapter(child: child),
+      ],
+    );
+  }
+
+  void _openAddCard(Map<String, Json> byId, Json form) {
+    if (!_stillCurrent() || readOnly || mutationPending) return;
+    final formId = label(form['id'], '');
+    final refreshToken = 'add-card-$_interactionGeneration';
+    _pushOverlay<void>(
+      DialogRoute<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (context, setDialogState) {
+            _sheetRefresh[refreshToken] = () {
+              if (context.mounted) setDialogState(() {});
+            };
+            if (!_stillCurrent()) return const SizedBox.shrink();
+            void close() {
+              if (ModalRoute.of(dialogContext)?.isCurrent == true) {
+                Navigator.of(dialogContext).pop();
+              }
+            }
+
+            return AlertDialog(
+              scrollable: true,
+              contentPadding: const EdgeInsets.fromLTRB(12, 12, 12, 0),
+              content: _form(
+                byId,
+                form,
+                const _RenderContext(),
+                {formId},
+                0,
+                onSaved: close,
+              ),
+              actions: [
+                TextButton(onPressed: close, child: const Text('Cancel')),
+              ],
+            );
+          },
+        ),
+      ),
+    ).whenComplete(() => _sheetRefresh.remove(refreshToken));
   }
 
   List<Widget> _component(
@@ -1352,6 +1499,18 @@ class _PluginPageBodyState extends State<PluginPageBody> {
         return [
           ExpansionTile(
             key: ValueKey('disclosure-$id'),
+            collapsedBackgroundColor: Theme.of(this.context)
+                .colorScheme
+                .surfaceContainerLow,
+            backgroundColor: Theme.of(this.context)
+                .colorScheme
+                .surfaceContainerLow,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
+            collapsedShape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
+            ),
             title: Text(
               _text(component['title'] ?? component['label'], context),
             ),
@@ -1419,69 +1578,54 @@ class _PluginPageBodyState extends State<PluginPageBody> {
         children: [
           SectionTitle(title),
           if (rows.isEmpty)
-            const Text('No rewards or benefits are listed.')
+            const Text('Nothing listed yet.')
           else
-            for (final row in rows)
-              Padding(
-                padding: const EdgeInsets.only(bottom: 12),
-                child: Panel(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        row.$1,
-                        style: Theme.of(this.context).textTheme.titleMedium
-                            ?.copyWith(
-                              color: Theme.of(this.context).colorScheme.primary,
-                              fontWeight: FontWeight.bold,
-                            ),
-                      ),
-                      const SizedBox(height: 4),
-                      Text(row.$2),
-                    ],
-                  ),
-                ),
-              ),
+            _factRows(rows),
         ],
       );
     }
     if (rows.isEmpty) return const SizedBox.shrink();
-    return Panel(
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          for (var index = 0; index < rows.length; index++) ...[
-            if (index > 0) const Divider(height: 18),
-            Row(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Expanded(
-                  child: Text(
-                    rows[index].$1,
-                    style: Theme.of(this.context).textTheme.bodySmall,
-                  ),
-                ),
-                const SizedBox(width: 12),
-                Flexible(
-                  child: Text(
-                    rows[index].$2,
-                    textAlign: TextAlign.end,
-                    style: Theme.of(this.context).textTheme.bodyMedium,
-                  ),
-                ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
+    return _factRows(rows);
   }
+
+  Widget _factRows(List<(String, String)> rows) => Panel(
+    child: Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var index = 0; index < rows.length; index++) ...[
+          if (index > 0) const Divider(height: 18),
+          Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Expanded(
+                child: Text(
+                  rows[index].$1,
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Flexible(
+                child: Text(
+                  rows[index].$2,
+                  textAlign: TextAlign.end,
+                  style: Theme.of(context).textTheme.bodyMedium,
+                ),
+              ),
+            ],
+          ),
+        ],
+      ],
+    ),
+  );
 
   Widget _collection(
     Map<String, Json> byId,
     Json component,
-    _RenderContext context,
-  ) {
+    _RenderContext context, {
+    double? walletHeight,
+    VoidCallback? onAdd,
+    String addLabel = '',
+  }) {
     final resourceId = label(component['resource'], '');
     final data = _resolve(component['data'], context);
     final items = pluginItems(data);
@@ -1491,13 +1635,21 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        if (title.isNotEmpty) SectionTitle(title),
+        if (title.isNotEmpty && walletHeight == null) SectionTitle(title),
         if (loading)
           const Panel(child: CircularProgressIndicator())
-        else if (items.isEmpty)
+        else if (items.isEmpty && onAdd == null)
           Panel(child: Text(empty.isNotEmpty ? empty : 'Nothing here yet.'))
         else if (component['presentation'] == 'overlapping-cards')
-          _overlapping(byId, component, items, context, resourceId)
+          _overlapping(
+            byId,
+            component,
+            items,
+            resourceId,
+            availableHeight: walletHeight,
+            onAdd: onAdd,
+            addLabel: addLabel.isEmpty ? 'Add card' : addLabel,
+          )
         else
           for (final item in items) ...[
             _collectionTile(byId, component, item, context, resourceId),
@@ -1568,10 +1720,12 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     Map<String, Json> byId,
     Json component,
     List<Object?> items,
-    _RenderContext context,
-    String resourceId,
-  ) {
-    final reducedMotion = MediaQuery.disableAnimationsOf(this.context);
+    String resourceId, {
+    double? availableHeight,
+    VoidCallback? onAdd,
+    String addLabel = '',
+  }) {
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     if (!reducedMotion && _cardFocus.isEmpty) {
       WidgetsBinding.instance.addPostFrameCallback((_) => _scheduleFocus());
     }
@@ -1580,14 +1734,41 @@ class _PluginPageBodyState extends State<PluginPageBody> {
         final cardWidth = constraints.maxWidth.clamp(0.0, 380.0);
         final cardHeight = cardWidth / 1.586;
         final slotHeight = cardHeight * .35;
+        final addSlot = onAdd == null ? 0 : 1;
+        final count = items.length + addSlot;
+        final addHeight = items.isEmpty
+            ? 96.0
+            : (slotHeight * .65).clamp(48.0, double.infinity);
+        final addOffset = addSlot * addHeight;
+        final contentHeight = items.isEmpty
+            ? addHeight
+            : cardHeight + (items.length - 1) * slotHeight + addOffset;
         final minViewport = (cardHeight + slotHeight).clamp(0.0, 360.0);
-        final viewportHeight = (MediaQuery.sizeOf(this.context).height * .5)
-            .clamp(minViewport, 360.0);
-        final target = viewportHeight * .35;
-        final topPadding = (target - slotHeight / 2).clamp(0.0, viewportHeight);
+        final adaptive = availableHeight != null;
+        final viewportHeight = adaptive
+            ? (availableHeight < minViewport ? minViewport : availableHeight)
+                  .clamp(0.0, contentHeight + (count == 1 ? 0 : 12))
+            : count == 1
+            ? cardHeight
+            : count == 2
+            ? contentHeight + 12
+            : (MediaQuery.sizeOf(this.context).height * .5)
+                  .clamp(minViewport, 360.0)
+                  .clamp(0.0, contentHeight);
+        final topPadding = count == 1
+            ? 0.0
+            : adaptive || count == 2
+            ? 12.0
+            : (viewportHeight * .35 - slotHeight / 2).clamp(
+                0.0,
+                viewportHeight,
+              );
+        _stackFocusTargets[resourceId] = count <= 2
+            ? topPadding + slotHeight / 2
+            : viewportHeight * .35;
         final bottomPadding = (viewportHeight - topPadding - cardHeight).clamp(
           0.0,
-          viewportHeight,
+          adaptive && count > 2 ? slotHeight : viewportHeight,
         );
         final viewportKey = _stackViewportKeys.putIfAbsent(
           resourceId,
@@ -1613,13 +1794,58 @@ class _PluginPageBodyState extends State<PluginPageBody> {
                   bottom: bottomPadding,
                 ),
                 child: SizedBox(
-                  height: cardHeight + (items.length - 1) * slotHeight,
+                  height: contentHeight,
                   child: Stack(
                     clipBehavior: Clip.none,
                     children: [
+                      if (onAdd != null)
+                        Positioned(
+                          top: 0,
+                          left: 0,
+                          right: 0,
+                          height: items.isEmpty ? addHeight : cardHeight,
+                          child: Material(
+                            color: Theme.of(context)
+                                .colorScheme
+                                .surfaceContainerHigh,
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(20),
+                              side: BorderSide(
+                                color: Theme.of(context)
+                                    .colorScheme
+                                    .outlineVariant,
+                              ),
+                            ),
+                            clipBehavior: Clip.antiAlias,
+                            child: Semantics(
+                              button: true,
+                              label: addLabel,
+                              child: InkWell(
+                                key: const ValueKey('wallet-add-card'),
+                                onTap: onAdd,
+                                child: Align(
+                                  alignment: items.isEmpty
+                                      ? Alignment.center
+                                      : Alignment.topCenter,
+                                  child: SizedBox(
+                                    height: addHeight,
+                                    child: Icon(
+                                      Icons.add_circle_outline_rounded,
+                                      key: const ValueKey('wallet-add-icon'),
+                                      size: 30,
+                                      color: Theme.of(context)
+                                          .colorScheme
+                                          .primary,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
                       for (var index = 0; index < items.length; index++)
                         Positioned(
-                          top: index * slotHeight,
+                          top: addOffset + index * slotHeight,
                           left: 0,
                           right: 0,
                           height: cardHeight,
@@ -1636,14 +1862,13 @@ class _PluginPageBodyState extends State<PluginPageBody> {
                               cardHeight,
                               resourceId,
                               selected: _isSelected(resourceId, items[index]),
-                              focus: reducedMotion
+                              focus: reducedMotion || items.length == 1
                                   ? 0
                                   : (_cardFocus[_cardIdentity(
                                           resourceId,
                                           items[index],
                                         )] ??
                                         0),
-                              reducedMotion: reducedMotion,
                             ),
                           ),
                         ),
@@ -1667,7 +1892,6 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     String resourceId, {
     required bool selected,
     required double focus,
-    required bool reducedMotion,
   }) {
     final scale = 1 + .025 * focus;
     final lift = -12.0 * focus;
@@ -1727,7 +1951,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
                     left: 12,
                     right: 12,
                     child: Opacity(
-                      opacity: reducedMotion ? 1 : focus,
+                      opacity: 1,
                       child: Container(
                         padding: const EdgeInsets.symmetric(
                           horizontal: 8,
@@ -1918,7 +2142,9 @@ class _PluginPageBodyState extends State<PluginPageBody> {
             ?.findRenderObject();
         if (viewport is! RenderBox || !viewport.attached) continue;
         final center =
-            viewport.localToGlobal(Offset.zero).dy + viewport.size.height * .35;
+            viewport.localToGlobal(Offset.zero).dy +
+            (_stackFocusTargets[_cardResources[entry.key]] ??
+                viewport.size.height * .35);
         final spacing = box.size.height * .35;
         final position = box.localToGlobal(Offset.zero);
         next[entry.key] = cardStackFocus(
@@ -2132,51 +2358,55 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     );
     return Padding(
       padding: const EdgeInsets.only(bottom: 16),
-      child: OutlinedButton.icon(
-        key: ValueKey('picker-$id'),
-        icon: const Icon(Icons.search),
-        label: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          child: Text(title.isEmpty ? 'Choose an item' : title),
-        ),
-        onPressed: resourceId.isEmpty
-            ? null
-            : () async {
-                if (!_stillCurrent()) return;
-                _clearSelection(resourceId);
-                final interaction = _interactionGeneration;
-                final selected = await _pushOverlay<Object?>(
-                  DialogRoute<Object?>(
-                    context: context,
-                    builder: (_) => _ResourcePickerDialog(
-                      title: title,
-                      transport: widget.transport,
-                      resourceId: resourceId,
-                      returnItem: true,
-                      onResult: (result) {
-                        if (!_stillCurrent() ||
-                            interaction != _interactionGeneration) {
-                          return;
-                        }
-                        setState(
-                          () => resources[resourceId] = PluginResourceState(
-                            data: result.data,
-                            revision: result.revision,
-                          ),
-                        );
-                      },
-                      isCurrent: () =>
-                          _stillCurrent() &&
-                          interaction == _interactionGeneration,
+      child: SizedBox(
+        width: double.infinity,
+        child: FilledButton.tonalIcon(
+          key: ValueKey('picker-$id'),
+          icon: const Icon(Icons.search),
+          label: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 14),
+            child: Text(title.isEmpty ? 'Choose an item' : title),
+          ),
+          onPressed: resourceId.isEmpty
+              ? null
+              : () async {
+                  if (!_stillCurrent()) return;
+                  _clearSelection(resourceId);
+                  final interaction = _interactionGeneration;
+                  final selected = await _pushOverlay<Object?>(
+                    DialogRoute<Object?>(
+                      context: context,
+                      builder: (_) => _ResourcePickerDialog(
+                        title: title,
+                        transport: widget.transport,
+                        resourceId: resourceId,
+                        returnItem: true,
+                        onResult: (result) {
+                          if (!_stillCurrent() ||
+                              interaction != _interactionGeneration) {
+                            return;
+                          }
+                          setState(
+                            () => resources[resourceId] = PluginResourceState(
+                              data: result.data,
+                              revision: result.revision,
+                            ),
+                          );
+                        },
+                        isCurrent: () =>
+                            _stillCurrent() &&
+                            interaction == _interactionGeneration,
+                      ),
                     ),
-                  ),
-                );
-                if (!_stillCurrent() || interaction != _interactionGeneration) {
-                  return;
-                }
-                FocusManager.instance.primaryFocus?.unfocus();
-                if (selected is Map) _select(resourceId, object(selected));
-              },
+                  );
+                  if (!_stillCurrent() ||
+                      interaction != _interactionGeneration) {
+                    return;
+                  }
+                  FocusManager.instance.primaryFocus?.unfocus();
+                  if (selected is Map) _select(resourceId, object(selected));
+                },
+        ),
       ),
     );
   }
@@ -2327,7 +2557,7 @@ class _PluginPageBodyState extends State<PluginPageBody> {
           Align(
             alignment: Alignment.center,
             child: ConstrainedBox(
-              constraints: const BoxConstraints(maxWidth: 400),
+              constraints: const BoxConstraints(maxWidth: 280),
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(22),
                 child: AspectRatio(
@@ -2347,7 +2577,8 @@ class _PluginPageBodyState extends State<PluginPageBody> {
           Text(
             _itemTitle(item),
             textAlign: TextAlign.center,
-            style: Theme.of(context).textTheme.titleLarge,
+            style: Theme.of(context).textTheme.titleLarge
+                ?.copyWith(fontWeight: FontWeight.bold),
           ),
           if (_itemSubtitle(item).isNotEmpty)
             Text(_itemSubtitle(item), textAlign: TextAlign.center),
@@ -2392,8 +2623,9 @@ class _PluginPageBodyState extends State<PluginPageBody> {
     Json component,
     _RenderContext context,
     Set<String> ancestors,
-    int depth,
-  ) {
+    int depth, {
+    VoidCallback? onSaved,
+  }) {
     final formId = label(component['id'], '');
     final scope = _formScope(component, context);
     if (formScopes[formId] != scope) {
@@ -2460,7 +2692,12 @@ class _PluginPageBodyState extends State<PluginPageBody> {
                       (label(action['access'], 'member') == 'admin' &&
                           !widget.allowAdminActions)
                   ? null
-                  : () => _submitForm(component, action, context),
+                  : () => _submitForm(
+                      component,
+                      action,
+                      context,
+                      onSaved: onSaved,
+                    ),
               child: Text(
                 pendingActions.contains(label(action['id'], ''))
                     ? 'Saving…'

@@ -11,9 +11,15 @@ String transactionTitle(Json row) {
 }
 
 class TransactionTile extends StatelessWidget {
-  const TransactionTile({required this.row, required this.onTap, super.key});
+  const TransactionTile({
+    required this.row,
+    required this.onTap,
+    this.showDate = true,
+    super.key,
+  });
   final Json row;
   final VoidCallback onTap;
+  final bool showDate;
 
   @override
   Widget build(BuildContext context) {
@@ -21,7 +27,7 @@ class TransactionTile extends StatelessWidget {
     final incoming = (minor(fact['amount']) ?? BigInt.zero) > BigInt.zero;
     final color = Theme.of(context).colorScheme.primary;
     final subtitle = [
-      humanDate(fact['postedDate'] ?? fact['date']),
+      if (showDate) humanDate(fact['postedDate'] ?? fact['date']),
       label(row['categoryName'], 'Uncategorized'),
       if (fact['isPending'] == true) 'Pending',
     ].join(' · ');
@@ -162,6 +168,9 @@ class _ActivityState extends State<Activity> {
     load(reset: true);
   }
 
+  int get activeFilterCount =>
+      filters.keys.where((key) => key != 'direction').length;
+
   Widget controls() => Column(
     crossAxisAlignment: CrossAxisAlignment.start,
     children: [
@@ -190,7 +199,8 @@ class _ActivityState extends State<Activity> {
             tooltip: 'Filters and sort',
             onPressed: openFilters,
             icon: Badge(
-              isLabelVisible: filters.keys.any((key) => key != 'direction'),
+              isLabelVisible: activeFilterCount > 0,
+              label: Text('$activeFilterCount'),
               child: const Icon(Icons.tune),
             ),
           ),
@@ -255,22 +265,56 @@ class _ActivityState extends State<Activity> {
       if (index > rows.length) return footer();
       final row = rows[index - 1];
       final theme = Theme.of(context).colorScheme;
-      return Material(
-        color: theme.surfaceContainer,
-        borderRadius: BorderRadius.vertical(
-          top: index == 1 ? const Radius.circular(20) : Radius.zero,
-          bottom: index == rows.length
-              ? const Radius.circular(20)
-              : Radius.zero,
-        ),
-        child: TransactionTile(
-          row: row,
-          onTap: () async {
-            if (await openTransaction(context, widget.client, row) && mounted) {
-              await load();
-            }
-          },
-        ),
+      final date =
+          object(row['transaction'])['postedDate'] ??
+          object(row['transaction'])['date'];
+      final previous = index > 1
+          ? object(rows[index - 2]['transaction'])
+          : null;
+      final previousDate = previous == null
+          ? null
+          : previous['postedDate'] ?? previous['date'];
+      final dateSorted =
+          !filters.containsKey('sortBy') ||
+          filters['sortBy'] == '' ||
+          filters['sortBy'] == 'postedAt';
+      final hasDate = DateTime.tryParse(label(date, '')) != null;
+      final startsGroup =
+          dateSorted && hasDate && (index == 1 || date != previousDate);
+      final next = index < rows.length
+          ? object(rows[index]['transaction'])
+          : null;
+      final nextDate = next == null ? null : next['postedDate'] ?? next['date'];
+      final endsGroup =
+          index == rows.length || (dateSorted && date != nextDate);
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (startsGroup)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 16, 4, 8),
+              child: Eyebrow(humanDate(date)),
+            ),
+          Material(
+            color: theme.surfaceContainer,
+            borderRadius: BorderRadius.vertical(
+              top: index == 1 || startsGroup
+                  ? const Radius.circular(20)
+                  : Radius.zero,
+              bottom: endsGroup ? const Radius.circular(20) : Radius.zero,
+            ),
+            child: TransactionTile(
+              row: row,
+              showDate: !dateSorted || !hasDate,
+              onTap: () async {
+                if (await openTransaction(context, widget.client, row) &&
+                    mounted) {
+                  await load();
+                }
+              },
+            ),
+          ),
+        ],
       );
     },
   );

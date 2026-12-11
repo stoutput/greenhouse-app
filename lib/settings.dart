@@ -84,6 +84,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
     appBar: AppBar(title: const Text('Settings')),
     body: FinanceList(
       children: [
+        const SectionTitle('Account and instance'),
         Panel(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
@@ -146,7 +147,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
             if (value != null) widget.onDefaultPage(value);
           },
         ),
-        const SectionTitle('This device'),
+        const SectionTitle('Device and security'),
         Panel(
           padding: EdgeInsets.zero,
           child: Material(
@@ -163,6 +164,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
                       ? null
                       : (value) => apply(() => widget.onLockEnabled(value)),
                 ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
                 ListTile(
                   title: const Text('Biometric unlock'),
                   subtitle: Text(
@@ -176,6 +178,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
                         : Icons.fingerprint_outlined,
                   ),
                 ),
+                const Divider(height: 1, indent: 16, endIndent: 16),
                 SwitchListTile(
                   title: const Text('Push notifications'),
                   subtitle: Text(
@@ -200,7 +203,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
             ),
           ),
         ),
-        const SizedBox(height: 18),
+        const SectionTitle('Session'),
         OutlinedButton(
           onPressed: busy
               ? null

@@ -45,6 +45,28 @@ class _PlanningState extends State<Planning> {
       final plan =
           plans.where((item) => item['id'] == selected).firstOrNull ??
           plans.firstOrNull;
+      Widget buildBudgetButton() => TextButton.icon(
+        onPressed: () async {
+          final saved = await showDialog<bool>(
+            context: context,
+            builder: (_) => _BudgetEditor(
+              client: widget.client,
+              plan: {
+                'name': '',
+                'startMonth': isoMonth(month),
+                'incomeMinor': '0',
+                'groups': <Json>[],
+                'overrides': <Json>[],
+              },
+              month: isoMonth(month),
+              creating: true,
+            ),
+          );
+          if (saved == true) await reload();
+        },
+        icon: const Icon(Icons.add),
+        label: const Text('Build a budget'),
+      );
       return [
         Row(
           children: [
@@ -82,29 +104,8 @@ class _PlanningState extends State<Planning> {
           ],
         ),
         const SizedBox(height: 14),
-        if (widget.client.permissions.canManageSharedFinances)
-          TextButton.icon(
-            onPressed: () async {
-              final saved = await showDialog<bool>(
-                context: context,
-                builder: (_) => _BudgetEditor(
-                  client: widget.client,
-                  plan: {
-                    'name': '',
-                    'startMonth': isoMonth(month),
-                    'incomeMinor': '0',
-                    'groups': <Json>[],
-                    'overrides': <Json>[],
-                  },
-                  month: isoMonth(month),
-                  creating: true,
-                ),
-              );
-              if (saved == true) await reload();
-            },
-            icon: const Icon(Icons.add),
-            label: const Text('Build a budget'),
-          ),
+        if (widget.client.permissions.canManageSharedFinances && budget == null)
+          buildBudgetButton(),
         if (plans.isEmpty)
           const Panel(
             child: Text('Create a spending plan in GreenHouse to see it here.'),
@@ -146,27 +147,7 @@ class _PlanningState extends State<Planning> {
             ),
           ),
         if (budget != null) ...[
-          SectionTitle(
-            label(plan?['name'], 'Budget'),
-            action:
-                widget.client.permissions.canManageSharedFinances &&
-                    plan != null
-                ? TextButton(
-                    onPressed: () async {
-                      final saved = await showDialog<bool>(
-                        context: context,
-                        builder: (_) => _BudgetEditor(
-                          client: widget.client,
-                          plan: plan,
-                          month: isoMonth(month),
-                        ),
-                      );
-                      if (saved == true) await reload();
-                    },
-                    child: const Text('Adjust budget'),
-                  )
-                : null,
-          ),
+          SectionTitle(label(plan?['name'], 'Budget')),
           Panel(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
@@ -181,30 +162,48 @@ class _PlanningState extends State<Planning> {
                   money(budget['everydayRemaining']),
                   style: Theme.of(context).textTheme.displaySmall,
                 ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Metric('Planned income', money(budget['income'])),
-                    ),
-                    Expanded(
-                      child: Metric('Committed', money(budget['committed'])),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 14),
-                Row(
-                  children: [
-                    Expanded(
-                      child: Metric(
-                        'Everyday allowance',
-                        money(budget['everyday']),
+                Material(
+                  type: MaterialType.transparency,
+                  child: ExpansionTile(
+                    tilePadding: EdgeInsets.zero,
+                    title: const Text('Budget breakdown'),
+                    children: [
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Metric(
+                              'Planned income',
+                              money(budget['income']),
+                            ),
+                          ),
+                          Expanded(
+                            child: Metric(
+                              'Committed',
+                              money(budget['committed']),
+                            ),
+                          ),
+                        ],
                       ),
-                    ),
-                    Expanded(
-                      child: Metric('Set aside', money(budget['setAside'])),
-                    ),
-                  ],
+                      const SizedBox(height: 14),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: Metric(
+                              'Everyday allowance',
+                              money(budget['everyday']),
+                            ),
+                          ),
+                          Expanded(
+                            child: Metric(
+                              'Set aside',
+                              money(budget['setAside']),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ),
                 ),
                 const SizedBox(height: 10),
                 Text(
@@ -227,65 +226,84 @@ class _PlanningState extends State<Planning> {
                 'Account data may be out of date. Refresh your accounts to check the latest spending.',
               ),
             ),
-          if (widget.client.permissions.canManageSharedFinances &&
-              plan != null &&
-              objects(budget['rows']).length >= 2)
-            TextButton.icon(
-              onPressed: () async {
-                final moved = await showDialog<bool>(
-                  context: context,
-                  builder: (_) => _MoveAllowance(
-                    client: widget.client,
-                    plan: plan,
-                    month: isoMonth(month),
-                  ),
-                );
-                if (moved == true) await reload();
-              },
-              icon: const Icon(Icons.swap_horiz),
-              label: const Text('Move allowance'),
-            ),
           if (widget.client.permissions.canManageSharedFinances && plan != null)
-            TextButton.icon(
-              onPressed: () async {
-                final confirmed = await showDialog<bool>(
-                  context: context,
-                  builder: (dialog) => AlertDialog(
-                    title: const Text('Delete budget?'),
-                    content: const Text(
-                      'This deletes the budget and its monthly overrides. Transactions are retained.',
-                    ),
-                    actions: [
-                      TextButton(
-                        onPressed: () => Navigator.pop(dialog, false),
-                        child: const Text('Cancel'),
+            ExpansionTile(
+              tilePadding: EdgeInsets.zero,
+              title: const Text('Manage budget'),
+              children: [
+                buildBudgetButton(),
+                TextButton(
+                  onPressed: () async {
+                    final saved = await showDialog<bool>(
+                      context: context,
+                      builder: (_) => _BudgetEditor(
+                        client: widget.client,
+                        plan: plan,
+                        month: isoMonth(month),
                       ),
-                      FilledButton(
-                        onPressed: () => Navigator.pop(dialog, true),
-                        child: const Text('Delete budget'),
-                      ),
-                    ],
+                    );
+                    if (saved == true) await reload();
+                  },
+                  child: const Text('Adjust budget'),
+                ),
+                if (objects(budget['rows']).length >= 2)
+                  TextButton.icon(
+                    onPressed: () async {
+                      final moved = await showDialog<bool>(
+                        context: context,
+                        builder: (_) => _MoveAllowance(
+                          client: widget.client,
+                          plan: plan,
+                          month: isoMonth(month),
+                        ),
+                      );
+                      if (moved == true) await reload();
+                    },
+                    icon: const Icon(Icons.swap_horiz),
+                    label: const Text('Move allowance'),
                   ),
-                );
-                if (confirmed != true || !context.mounted) return;
-                try {
-                  await widget.client.request(
-                    '/budget-plans/${endpoint(plan['id'])}',
-                    method: 'DELETE',
-                    body: {'expectedRevision': plan['revision']},
-                  );
-                  if (context.mounted) {
-                    setState(() => selected = null);
-                    await reload();
-                  }
-                } catch (failure) {
-                  if (context.mounted) {
-                    showMessage(context, errorMessage(failure));
-                  }
-                }
-              },
-              icon: const Icon(Icons.delete_outline),
-              label: const Text('Delete budget'),
+                TextButton.icon(
+                  onPressed: () async {
+                    final confirmed = await showDialog<bool>(
+                      context: context,
+                      builder: (dialog) => AlertDialog(
+                        title: const Text('Delete budget?'),
+                        content: const Text(
+                          'This deletes the budget and its monthly overrides. Transactions are retained.',
+                        ),
+                        actions: [
+                          TextButton(
+                            onPressed: () => Navigator.pop(dialog, false),
+                            child: const Text('Cancel'),
+                          ),
+                          FilledButton(
+                            onPressed: () => Navigator.pop(dialog, true),
+                            child: const Text('Delete budget'),
+                          ),
+                        ],
+                      ),
+                    );
+                    if (confirmed != true || !context.mounted) return;
+                    try {
+                      await widget.client.request(
+                        '/budget-plans/${endpoint(plan['id'])}',
+                        method: 'DELETE',
+                        body: {'expectedRevision': plan['revision']},
+                      );
+                      if (context.mounted) {
+                        setState(() => selected = null);
+                        await reload();
+                      }
+                    } catch (failure) {
+                      if (context.mounted) {
+                        showMessage(context, errorMessage(failure));
+                      }
+                    }
+                  },
+                  icon: const Icon(Icons.delete_outline),
+                  label: const Text('Delete budget'),
+                ),
+              ],
             ),
           if ((minor(budget['unallocated']) ?? BigInt.zero) != BigInt.zero)
             Padding(
@@ -985,15 +1003,22 @@ class _MoveAllowanceState extends State<_MoveAllowance> {
   );
 }
 
-class Insights extends StatelessWidget {
+class Insights extends StatefulWidget {
   const Insights({required this.client, super.key});
   final GreenhouseClient client;
+
+  @override
+  State<Insights> createState() => _InsightsState();
+}
+
+class _InsightsState extends State<Insights> {
+  bool recurringView = true;
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
     return LoadScreen<Json>(
-      load: () => client.request(
+      load: () => widget.client.request(
         '/insights',
         query: {
           'from': isoDay(DateTime(now.year, now.month - 5)),
@@ -1007,49 +1032,65 @@ class Insights extends StatelessWidget {
         final patterns = objects(insights['spendingPatterns']);
         return [
           const Eyebrow('Last six months'),
-          const SectionTitle('Recurring payments'),
-          if (recurring.isEmpty)
-            const Panel(
-              child: Text('No recurring payments detected in this period.'),
+          const SizedBox(height: 12),
+          SizedBox(
+            width: double.infinity,
+            child: SegmentedButton<bool>(
+              segments: const [
+                ButtonSegment(value: true, label: Text('Recurring')),
+                ButtonSegment(value: false, label: Text('Cash flow')),
+              ],
+              selected: {recurringView},
+              onSelectionChanged: (selection) =>
+                  setState(() => recurringView = selection.first),
             ),
-          if (recurring.isNotEmpty)
-            Panel(
-              padding: EdgeInsets.zero,
-              child: Column(
-                children: [
-                  for (final payment in recurring)
-                    ListTile(
-                      title: Text(
-                        label(payment['merchant'], 'Recurring payment'),
-                      ),
-                      subtitle: Text(
-                        '${words(payment['cadence'])} · Next expected ${humanDate(payment['nextExpectedDate'])}',
-                      ),
-                      trailing: Text(money(payment['latestAmount'])),
-                    ),
-                ],
+          ),
+          if (recurringView) ...[
+            const SectionTitle('Recurring payments'),
+            if (recurring.isEmpty)
+              const Panel(
+                child: Text('No recurring payments detected in this period.'),
               ),
-            ),
-          const SectionTitle('Monthly cash flow'),
-          if (trends.isEmpty)
-            const Panel(child: Text('No monthly history available.')),
-          for (final point in trends)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              title: Text(humanDate(point['bucket'])),
-              subtitle: Text('Income ${money(point['income'])}'),
-              trailing: Text('Spent ${money(point['spending'])}'),
-            ),
-          if (patterns.isNotEmpty) ...[
-            const SectionTitle('Spending changes'),
-            for (final pattern in patterns)
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: Text(label(pattern['merchant'])),
-                subtitle: Text(
-                  '${money(pattern['previousAmount'])} → ${money(pattern['currentAmount'])}',
+            if (recurring.isNotEmpty)
+              Panel(
+                padding: EdgeInsets.zero,
+                child: Column(
+                  children: [
+                    for (final payment in recurring)
+                      ListTile(
+                        title: Text(
+                          label(payment['merchant'], 'Recurring payment'),
+                        ),
+                        subtitle: Text(
+                          '${words(payment['cadence'])} · Next expected ${humanDate(payment['nextExpectedDate'])}',
+                        ),
+                        trailing: Text(money(payment['latestAmount'])),
+                      ),
+                  ],
                 ),
               ),
+          ] else ...[
+            const SectionTitle('Monthly cash flow'),
+            if (trends.isEmpty)
+              const Panel(child: Text('No monthly history available.')),
+            for (final point in trends)
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(humanDate(point['bucket'])),
+                subtitle: Text('Income ${money(point['income'])}'),
+                trailing: Text('Spent ${money(point['spending'])}'),
+              ),
+            if (patterns.isNotEmpty) ...[
+              const SectionTitle('Spending changes'),
+              for (final pattern in patterns)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(label(pattern['merchant'])),
+                  subtitle: Text(
+                    '${money(pattern['previousAmount'])} → ${money(pattern['currentAmount'])}',
+                  ),
+                ),
+            ],
           ],
         ];
       },

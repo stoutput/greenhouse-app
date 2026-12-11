@@ -121,6 +121,71 @@ void main() {
     expect(find.text('Your financial picture'), findsOneWidget);
   });
 
+  testWidgets(
+    'notification actions open native details and trusted repair links',
+    (tester) async {
+      SharedPreferences.setMockInitialValues({});
+      FlutterSecureStorage.setMockInitialValues({});
+      final client = _FixtureClient()
+        ..selected = Uri.parse('https://garden.example')
+        ..deviceLockValidation = (Completer<void>()..complete());
+      addTearDown(client.dispose);
+      const launcher = MethodChannel('plugins.flutter.io/url_launcher');
+      final launches = <MethodCall>[];
+      tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(launcher, (
+        call,
+      ) async {
+        launches.add(call);
+        return true;
+      });
+      addTearDown(
+        () => tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          launcher,
+          null,
+        ),
+      );
+      await tester.pumpWidget(GreenHouseApp(client: client));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byType(TextFormField).first,
+        'owner@example.test',
+      );
+      await tester.enterText(
+        find.byType(TextFormField).last,
+        'example-password',
+      );
+      await tester.ensureVisible(find.text('Sign in'));
+      await tester.tap(find.text('Sign in'));
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.byTooltip('Notifications'));
+      await tester.pumpAndSettle();
+      expect(find.text('Untrusted destination'), findsNothing);
+      expect(find.text('Mark as read'), findsOneWidget);
+      await tester.tap(find.text('View transaction'));
+      await tester.pumpAndSettle();
+      expect(client.requests, contains('/transactions/txn-1'));
+      expect(find.text('Garden supplies'), findsOneWidget);
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.text('Fix account'));
+      await tester.tap(find.text('Fix account'));
+      await tester.pumpAndSettle();
+      expect(launches.single.method, 'launch');
+      final url = Uri.parse(launches.single.arguments['url'] as String);
+      expect(url.origin, 'https://garden.example');
+      expect(url.path, '/accounts');
+      expect(url.queryParameters, {'accountId': 'bank 1'});
+      await tester.tap(find.text('Open transactions'));
+      await tester.pumpAndSettle();
+      expect(find.text('Search transactions'), findsOneWidget);
+      expect(
+        client.requests.where((path) => path.contains('acknowledge')),
+        isEmpty,
+      );
+    },
+  );
+
   testWidgets('a delayed Cards lookup does not override a selected page', (
     tester,
   ) async {
@@ -407,6 +472,10 @@ class _FixtureClient extends GreenhouseClient {
   HouseholdIdentity? get identity => selectedIdentity;
 
   @override
+  HouseholdPermissions get permissions =>
+      identity?.permissions ?? super.permissions;
+
+  @override
   Future<HouseholdIdentity> signIn(
     String email,
     String password, {
@@ -459,6 +528,61 @@ class _FixtureClient extends GreenhouseClient {
     requests.add(path);
     if (path == '/ui/navigation') {
       return navigationResponse?.future ?? {'pages': []};
+    }
+    if (path == '/notifications') {
+      return {
+        'unreadCount': 2,
+        'items': [
+          {
+            'id': 'alert-1',
+            'title': 'New spending alert',
+            'createdAt': '2026-12-11',
+            'isPersistent': false,
+            'actions': [
+              {
+                'kind': 'navigate',
+                'label': 'View transaction',
+                'path': '/transactions/txn-1',
+              },
+              {
+                'kind': 'navigate',
+                'label': 'Open transactions',
+                'path': '/transactions',
+              },
+              {
+                'kind': 'navigate',
+                'label': 'Untrusted destination',
+                'path': '//other.example/accounts',
+              },
+            ],
+          },
+          {
+            'id': 'alert-2',
+            'title': 'Connection needs attention',
+            'createdAt': '2026-12-11',
+            'isPersistent': true,
+            'actions': [
+              {
+                'kind': 'navigate',
+                'label': 'Fix account',
+                'path': '/accounts?accountId=bank%201',
+              },
+            ],
+          },
+        ],
+      };
+    }
+    if (path == '/transactions/txn-1') {
+      return {
+        'view': {
+          'transaction': {
+            'id': 'txn-1',
+            'description': 'Garden supplies',
+            'postedDate': '2026-12-11',
+            'amount': {'amount': '-1000', 'currency': 'USD'},
+          },
+        },
+      };
     }
     if (path == '/financial-picture') {
       return {

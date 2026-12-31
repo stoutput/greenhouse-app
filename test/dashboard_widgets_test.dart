@@ -18,11 +18,9 @@ void main() {
         ),
       );
       await tester.pumpAndSettle();
-      await tester.scrollUntilVisible(
-        find.text('Shared household note'),
-        350,
-        scrollable: find.byType(Scrollable).first,
-      );
+      expect(find.text('Shared household note'), findsNothing);
+      await tester.tap(find.text('Dashboard'));
+      await tester.pumpAndSettle();
       expect(find.text('Shared household note'), findsOneWidget);
       expect(find.text('Only in the library'), findsNothing);
       expect(client.requests, contains('/dashboard/layout'));
@@ -92,26 +90,31 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(find.text('Cash flow'), findsOneWidget);
+    await tester.drag(find.byType(TabBarView), const Offset(-400, 0));
+    await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
     expect(find.text('Duplicate Growth'), findsNothing);
     expect(find.text('Cash flow'), findsNothing);
     expect(find.text('Recent activity'), findsNothing);
     expect(find.text('Custom widgets'), findsNothing);
     expect(find.text('Food'), findsOneWidget);
-    expect(find.text('Activity notes'), findsOneWidget);
+    expect(find.text('Activity notes'), findsNothing);
     for (final (before, after) in [
       ('Growth Trajectory', 'Household Notes'),
       ('Household Notes', 'This Month'),
       ('This Month', 'Last 30 Days'),
-      ('Last 30 Days', 'Food'),
-      ('Food', 'Household Activity'),
-      ('Household Activity', 'Activity and Notes'),
     ]) {
       expect(
         tester.getTopLeft(find.text(before)).dy,
         lessThan(tester.getTopLeft(find.text(after)).dy),
       );
     }
+    await tester.tap(find.text('Food'));
+    await tester.pumpAndSettle();
+    expect(find.text('Household Activity'), findsOneWidget);
+    expect(find.text('Activity notes'), findsOneWidget);
+    expect(find.text('Growth Trajectory'), findsNothing);
   });
 
   testWidgets(

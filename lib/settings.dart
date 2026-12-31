@@ -4,6 +4,7 @@ import 'app_lock.dart';
 import 'ambient_lighting.dart';
 import 'companion_navigation.dart';
 import 'finance_widgets.dart';
+import 'overview.dart';
 import 'greenhouse_client.dart';
 import 'greenhouse_theme.dart';
 
@@ -16,6 +17,8 @@ class CompanionSettings extends StatefulWidget {
     required this.appLock,
     required this.onLockEnabled,
     required this.onSessionEnded,
+    required this.defaultOverviewTab,
+    required this.onDefaultOverviewTab,
     required this.defaultPage,
     required this.defaultOptions,
     required this.onDefaultPage,
@@ -28,6 +31,8 @@ class CompanionSettings extends StatefulWidget {
   final ThemeMode mode;
   final ValueChanged<ThemeMode> onTheme;
   final ValueChanged<bool> onSessionEnded;
+  final String defaultOverviewTab;
+  final ValueChanged<String> onDefaultOverviewTab;
   final String defaultPage;
   final List<(String, String)> defaultOptions;
   final ValueChanged<String> onDefaultPage;
@@ -37,6 +42,9 @@ class CompanionSettings extends StatefulWidget {
 }
 
 class _CompanionSettingsState extends State<CompanionSettings> {
+  late final tabs = widget.client
+      .request('/dashboard/layout')
+      .then(overviewTabs);
   bool busy = false;
 
   Future<void> apply(Future<void> Function() action) async {
@@ -132,7 +140,7 @@ class _CompanionSettingsState extends State<CompanionSettings> {
             value: lighting.enabled,
             onChanged: lighting.onChanged,
           ),
-        const SectionTitle('Navigation'),
+        const SectionTitle('Navigation defaults'),
         DropdownButtonFormField<String>(
           initialValue:
               widget.defaultOptions.any((item) => item.$1 == widget.defaultPage)
@@ -145,6 +153,35 @@ class _CompanionSettingsState extends State<CompanionSettings> {
           ],
           onChanged: (value) {
             if (value != null) widget.onDefaultPage(value);
+          },
+        ),
+        const SizedBox(height: 12),
+        FutureBuilder<Map<String, String>>(
+          future: tabs,
+          builder: (context, snapshot) {
+            final options = snapshot.data ?? overviewTabs({});
+            return DropdownButtonFormField<String>(
+              key: ValueKey(snapshot.hasData),
+              isExpanded: true,
+              initialValue: options.containsKey(widget.defaultOverviewTab)
+                  ? widget.defaultOverviewTab
+                  : summaryTab,
+              decoration: const InputDecoration(
+                labelText: 'Default overview tab',
+              ),
+              items: [
+                for (final entry in options.entries)
+                  DropdownMenuItem(
+                    value: entry.key,
+                    child: Text(entry.value, overflow: TextOverflow.ellipsis),
+                  ),
+              ],
+              onChanged: options.length < 2
+                  ? null
+                  : (value) {
+                      if (value != null) widget.onDefaultOverviewTab(value);
+                    },
+            );
           },
         ),
         const SectionTitle('Device and security'),

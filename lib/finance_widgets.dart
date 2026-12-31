@@ -153,9 +153,16 @@ class FinanceList extends StatelessWidget {
 }
 
 class LoadScreen<T> extends StatefulWidget {
-  const LoadScreen({required this.load, required this.content, super.key});
+  LoadScreen({
+    required this.load,
+    required List<Widget> Function(T, Future<void> Function()) content,
+    super.key,
+  }) : body = ((data, reload) =>
+           FinanceList(onRefresh: reload, children: content(data, reload)));
+
+  const LoadScreen.body({required this.load, required this.body, super.key});
+  final Widget Function(T, Future<void> Function()) body;
   final Future<T> Function() load;
-  final List<Widget> Function(T data, Future<void> Function() reload) content;
 
   @override
   State<LoadScreen<T>> createState() => _LoadScreenState<T>();
@@ -199,10 +206,7 @@ class _LoadScreenState<T> extends State<LoadScreen<T>> {
       if (snapshot.hasData) {
         return Stack(
           children: [
-            FinanceList(
-              onRefresh: reload,
-              children: widget.content(snapshot.data as T, reload),
-            ),
+            widget.body(snapshot.data as T, reload),
             if (snapshot.connectionState == ConnectionState.waiting)
               const LinearProgressIndicator(),
           ],

@@ -118,7 +118,7 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(client.hasBiometricSession, isTrue);
-    expect(find.text('Your financial picture'), findsOneWidget);
+    expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
   });
 
   testWidgets(
@@ -230,7 +230,7 @@ void main() {
     await tester.tap(find.text('Continue'));
     await tester.pumpAndSettle();
 
-    expect(find.text('Your financial picture'), findsOneWidget);
+    expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
     await tester.tap(find.text('Activity').last);
     await tester.pumpAndSettle();
     expect(find.text('Search transactions'), findsOneWidget);
@@ -334,7 +334,7 @@ void main() {
     expect(client.hasBiometricSession, isTrue);
     expect(find.text('Enable biometrics?'), findsNothing);
 
-    expect(find.text('Your financial picture'), findsOneWidget);
+    expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
     await tester.tap(find.byTooltip('Show all pages'));
     await tester.pumpAndSettle();
     expect(find.text('Insights'), findsOneWidget);
@@ -357,8 +357,15 @@ void main() {
     await tester.enterText(find.byType(TextField).last, '123456');
     await tester.tap(find.text('Unlock'));
     await tester.pumpAndSettle();
-    expect(find.text('Your financial picture'), findsOneWidget);
+    expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
     expect(find.text(r'$12,345.67'), findsOneWidget);
+    await tester.tap(find.text('Household'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Activity').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Overview').last);
+    await tester.pumpAndSettle();
+    expect(find.text('No widgets on this tab.'), findsOneWidget);
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     await tester.ensureVisible(find.text('Default page'));
@@ -374,9 +381,21 @@ void main() {
       ),
       'activity',
     );
+    await tester.ensureVisible(find.text('Default overview tab'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Summary').last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Goals').last);
+    await tester.pumpAndSettle();
+    expect(
+      preferences.getString(
+        client.identity!.preferenceKey('default_overview_tab', client.origin),
+      ),
+      'tab:goals',
+    );
     await tester.pageBack();
     await tester.pumpAndSettle();
-    expect(find.text('Your financial picture'), findsOneWidget);
+    expect(tester.widget<TabBar>(find.byType(TabBar)).controller!.index, 1);
     await tester.tap(find.byTooltip('Settings'));
     await tester.pumpAndSettle();
     final lightingSwitch = find.widgetWithText(
@@ -526,6 +545,14 @@ class _FixtureClient extends GreenhouseClient {
     Map<String, Object>? query,
   }) async {
     requests.add(path);
+    if (path == '/dashboard/layout') {
+      return {
+        'tabs': [
+          {'id': 'house', 'title': 'Household'},
+          {'id': 'goals', 'title': 'Goals'},
+        ],
+      };
+    }
     if (path == '/ui/navigation') {
       return navigationResponse?.future ?? {'pages': []};
     }

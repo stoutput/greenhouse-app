@@ -15,7 +15,7 @@ void main() {
     'sankey',
   ]) {
     testWidgets('$kind renders selectable chart marks', (tester) async {
-      final client = _ChartClient();
+      final client = _ChartClient(kind);
       addTearDown(client.dispose);
       await tester.pumpWidget(
         MaterialApp(
@@ -76,6 +76,22 @@ void main() {
       expect(find.textContaining('Food · Checking ·'), findsOneWidget);
       final marker = find.byKey(const ValueKey('chart-value-marker'));
       expect(marker, findsOneWidget);
+      if (kind == 'sankey') {
+        double y(String name) => tester
+            .getCenter(find.descendant(of: chart, matching: find.text(name)))
+            .dy;
+        expect(y('Travel'), lessThan(y('Food')));
+        expect(y('Auto'), greaterThan(y('Food')));
+        expect(y('Checking'), closeTo(y('Food'), 0.5));
+        final tooltip = find.byKey(const ValueKey('chart-value-tooltip'));
+        final start = tester.getCenter(marker).dx;
+        final drag = await tester.startGesture(tester.getCenter(tooltip));
+        await drag.moveBy(const Offset(100, 0));
+        await drag.moveBy(const Offset(50, 0));
+        await tester.pump();
+        expect(tester.getCenter(marker).dx, greaterThan(start));
+        await drag.up();
+      }
       if (kind == 'scatter') {
         final selectedPosition = tester.getRect(marker);
         await tester.drag(marker, const Offset(-60, 0));
@@ -89,6 +105,8 @@ void main() {
 }
 
 class _ChartClient extends GreenhouseClient {
+  _ChartClient(this.kind);
+  final String kind;
   @override
   Future<Json> request(
     String path, {
@@ -101,7 +119,16 @@ class _ChartClient extends GreenhouseClient {
       return {
         'total': amount,
         'count': 2,
+        if (kind == 'sankey')
+          'flowNodes': [
+            {'side': 'source', 'key': 'Checking'},
+            for (final key in ['Travel', 'Food', 'Auto'])
+              {'side': 'target', 'key': key},
+          ],
         'points': [
+          if (kind == 'sankey')
+            for (final key in ['Auto', 'Travel'])
+              {'key': key, 'group': 'Checking', 'amount': amount, 'count': 2},
           {'key': 'Food', 'group': 'Checking', 'amount': amount, 'count': 2},
         ],
       };

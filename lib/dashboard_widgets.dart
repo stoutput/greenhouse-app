@@ -45,9 +45,8 @@ List<Widget> savedDashboardWidgets({
   required GreenhouseClient client,
   required DateTime now,
   required Widget? Function(Json definition) renderTemplate,
-  List<Json> defaults = const [],
 }) {
-  final defaultIds = defaults.map((widget) => widget['widgetId']).toSet();
+  const defaultIds = {'net-worth', 'month-summary', 'recent-transactions'};
   final widgets =
       objects(layout['widgets']).where((widget) {
         final id = label(widget['widgetId'], '');
@@ -63,15 +62,6 @@ List<Widget> savedDashboardWidgets({
           right['position'] as int? ?? 0,
         ),
       );
-  final tabs = objects(layout['tabs']);
-  final knownTabs = tabs.map((tab) => tab['id']).toSet();
-  final placements = [
-    for (final widget in widgets)
-      if (!knownTabs.contains(widget['tabId'])) widget,
-    for (final tab in tabs)
-      for (final widget in widgets)
-        if (widget['tabId'] == tab['id']) widget,
-  ];
   Iterable<Object?> nativeTemplates(Json widget) sync* {
     final composition = object(widget['composition']);
     if (composition.isEmpty) {
@@ -83,13 +73,11 @@ List<Widget> savedDashboardWidgets({
     }
   }
 
-  final supplied = <Object?>{};
   final seenStandalone = <(Object, bool)>{};
   final unique = <Json>[];
-  for (final widget in placements) {
+  for (final widget in widgets) {
     final equivalents = nativeTemplates(widget).where(defaultIds.contains);
     if (widget['unavailable'] != true) {
-      supplied.addAll(equivalents);
       final components = objects(object(widget['composition'])['components']);
       final standalone = components.length <= 1
           ? equivalents.firstOrNull
@@ -114,18 +102,9 @@ List<Widget> savedDashboardWidgets({
     now: now,
     renderTemplate: renderTemplate,
   );
-  return [
-    for (final widget in defaults)
-      if (!supplied.contains(widget['widgetId'])) card(widget),
-    for (final widget in unique)
-      if (!knownTabs.contains(widget['tabId'])) card(widget),
-    for (final tab in tabs)
-      if (unique.any((widget) => widget['tabId'] == tab['id'])) ...[
-        SectionTitle(label(tab['title'])),
-        for (final widget in unique)
-          if (widget['tabId'] == tab['id']) card(widget),
-      ],
-  ];
+  return widgets.isEmpty
+      ? [const Center(child: Text('No widgets on this tab.'))]
+      : unique.map(card).toList();
 }
 
 class _SavedWidget extends StatelessWidget {
@@ -225,11 +204,13 @@ class _SavedWidget extends StatelessWidget {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              label(definition['title'], 'Dashboard widget'),
-              style: Theme.of(context).textTheme.titleLarge,
-            ),
-            const SizedBox(height: 10),
+            if (label(definition['title'], '').isNotEmpty) ...[
+              Text(
+                label(definition['title']),
+                style: Theme.of(context).textTheme.titleMedium,
+              ),
+              const SizedBox(height: 6),
+            ],
             if (definition['unavailable'] == true)
               const Text('This widget is currently unavailable.')
             else if (composition.isEmpty)
@@ -242,7 +223,8 @@ class _SavedWidget extends StatelessWidget {
               const Text('This widget has no components.')
             else
               for (final spec in specs) ...[
-                if (label(spec['label'], '').isNotEmpty)
+                if (label(spec['label'], '').isNotEmpty &&
+                    spec['label'] != definition['title'])
                   Text(
                     spec['label'] as String,
                     style: Theme.of(context).textTheme.titleSmall,
@@ -264,6 +246,7 @@ class _WidgetValues {
     this.kind, {
     this.rows = const [],
     this.seriesPoints = const [],
+    this.flowNodes = const [],
     this.showBankHolidays = false,
     this.total,
     this.hasOtherCurrencies = false,
@@ -279,6 +262,7 @@ class _WidgetValues {
   final String kind;
   final List<_Datum> rows;
   final List<Json> seriesPoints;
+  final List<({bool source, String key})> flowNodes;
   final bool showBankHolidays;
   final Object? total;
   final bool hasOtherCurrencies;
@@ -423,6 +407,7 @@ class _WidgetData {
     }
     final rows = <_Datum>[];
     final seriesPoints = <Json>[];
+    final flowNodes = <({bool source, String key})>[];
     Object? total;
     var hasOtherCurrencies = false;
     if (usesBalances) {
@@ -475,15 +460,23 @@ class _WidgetData {
         total = result[count ? 'count' : 'total'];
         hasOtherCurrencies |= result['unsupportedCurrencies'] == true;
         final seriesLabel = label(scopes[i]['label'], '');
+        String groupName(Json item, String field) => [
+          seriesLabel,
+          if (kind != 'monthly-calendar' && composition['gridY'] != 'none')
+            label(item[field], ''),
+        ].where((name) => name.isNotEmpty).join(' · ');
+        if (kind == 'sankey') {
+          for (final node in objects(result['flowNodes'])) {
+            final source = node['side'] == 'source';
+            final key = source ? groupName(node, 'key') : label(node['key']);
+            flowNodes.add((source: source, key: key.isEmpty ? 'Total' : key));
+          }
+        }
         for (final point in objects(result['points'])) {
           seriesPoints.add(point);
           rows.add((
             key: label(point['key']),
-            group: [
-              seriesLabel,
-              if (kind != 'monthly-calendar' && composition['gridY'] != 'none')
-                label(point['group'], ''),
-            ].where((name) => name.isNotEmpty).join(' · '),
+            group: groupName(point, 'group'),
             value: point[count ? 'count' : 'amount'],
           ));
         }
@@ -493,6 +486,7 @@ class _WidgetData {
       kind,
       rows: rows,
       seriesPoints: seriesPoints,
+      flowNodes: flowNodes,
       showBankHolidays: spec['showBankHolidays'] == true,
       total: total,
       hasOtherCurrencies: hasOtherCurrencies,
@@ -1599,6 +1593,8 @@ class _InteractiveChartState extends State<_InteractiveChart> {
           child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTapUp: (event) => inspect(event.localPosition),
+            onHorizontalDragUpdate: (event) =>
+                inspect(event.localPosition, dragging: true),
             onLongPressStart: (event) => inspect(event.localPosition),
             onLongPressMoveUpdate: (event) =>
                 inspect(event.localPosition, dragging: true),

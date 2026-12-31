@@ -31,6 +31,11 @@ class ChartCursor extends StatelessWidget {
         final hitLeft = (markerX - hitWidth / 2)
             .clamp(0.0, math.max(0.0, width - hitWidth))
             .toDouble();
+        void seek(DragUpdateDetails event) {
+          final box = context.findRenderObject()! as RenderBox;
+          onMove(box.globalToLocal(event.globalPosition));
+        }
+
         return Stack(
           children: [
             child,
@@ -45,10 +50,7 @@ class ChartCursor extends StatelessWidget {
                   child: GestureDetector(
                     key: const ValueKey('chart-value-marker'),
                     behavior: HitTestBehavior.opaque,
-                    onHorizontalDragUpdate: (event) {
-                      final box = context.findRenderObject()! as RenderBox;
-                      onMove(box.globalToLocal(event.globalPosition));
-                    },
+                    onHorizontalDragUpdate: seek,
                     child: Stack(
                       children: [
                         Positioned(
@@ -67,11 +69,11 @@ class ChartCursor extends StatelessWidget {
               ),
             if (position != null)
               Positioned.fill(
-                child: IgnorePointer(
-                  child: CustomSingleChildLayout(
-                    delegate: _CursorTooltipLayout(
-                      Offset(markerX, position.dy),
-                    ),
+                child: CustomSingleChildLayout(
+                  delegate: _CursorTooltipLayout(Offset(markerX, position.dy)),
+                  child: GestureDetector(
+                    key: const ValueKey('chart-value-tooltip'),
+                    onHorizontalDragUpdate: seek,
                     child: Material(
                       color: colors.inverseSurface,
                       borderRadius: BorderRadius.circular(8),

@@ -496,6 +496,11 @@ class _ControlCenter extends StatefulWidget {
 
 class _ControlCenterState extends State<_ControlCenter>
     with WidgetsBindingObserver {
+  String defaultOverviewTab = summaryTab;
+  String? activeOverviewTab;
+  String get overviewPreference =>
+      widget.owner.preferenceKey('default_overview_tab', widget.client.origin);
+
   String page = CompanionPage.overview;
   String defaultPage = CompanionPage.overview;
   String savedDefaultPage = CompanionPage.overview;
@@ -548,6 +553,11 @@ class _ControlCenterState extends State<_ControlCenter>
     List<String>? savedOrder;
     try {
       final prefs = await SharedPreferences.getInstance();
+      if (!mounted) return;
+      setState(
+        () => defaultOverviewTab =
+            prefs.getString(overviewPreference) ?? summaryTab,
+      );
       saved = prefs.getString(
         widget.owner.preferenceKey('default_page', widget.client.origin),
       );
@@ -696,6 +706,8 @@ class _ControlCenterState extends State<_ControlCenter>
         CompanionPage.plan => Planning(client: client),
         CompanionPage.insights => Insights(client: client),
         _ => Overview(
+          selectedTab: activeOverviewTab ?? defaultOverviewTab,
+          onTabChanged: (value) => activeOverviewTab = value,
           client: client,
           onActivity: () => _openPage(CompanionPage.activity),
         ),
@@ -727,6 +739,14 @@ class _ControlCenterState extends State<_ControlCenter>
                   owner: widget.owner,
                   mode: widget.mode,
                   onTheme: widget.onTheme,
+                  defaultOverviewTab: defaultOverviewTab,
+                  onDefaultOverviewTab: (value) async {
+                    setState(() => defaultOverviewTab = value);
+                    final prefs = await SharedPreferences.getInstance();
+                    if (mounted) {
+                      await prefs.setString(overviewPreference, value);
+                    }
+                  },
                   defaultPage: defaultPage,
                   defaultOptions: CompanionPage.defaultOptions(
                     pluginPages: pluginPages,
@@ -761,6 +781,8 @@ class _SettingsRoute extends StatefulWidget {
     required this.owner,
     required this.mode,
     required this.onTheme,
+    required this.defaultOverviewTab,
+    required this.onDefaultOverviewTab,
     required this.defaultPage,
     required this.defaultOptions,
     required this.onDefaultPage,
@@ -772,6 +794,8 @@ class _SettingsRoute extends StatefulWidget {
   final HouseholdIdentity owner;
   final ThemeMode mode;
   final ValueChanged<ThemeMode> onTheme;
+  final String defaultOverviewTab;
+  final ValueChanged<String> onDefaultOverviewTab;
   final String defaultPage;
   final List<(String, String)> defaultOptions;
   final ValueChanged<String> onDefaultPage;
@@ -796,6 +820,8 @@ class _SettingsRouteState extends State<_SettingsRoute> {
     mode: mode,
     onSessionEnded: widget.onSessionEnded,
     defaultPage: defaultPage,
+    defaultOverviewTab: widget.defaultOverviewTab,
+    onDefaultOverviewTab: widget.onDefaultOverviewTab,
     defaultOptions: widget.defaultOptions,
     onDefaultPage: (value) {
       setState(() => defaultPage = value);

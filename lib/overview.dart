@@ -9,15 +9,39 @@ import 'greenhouse_theme.dart';
 import 'transactions.dart';
 import 'segmented_bar.dart';
 
+const summaryTab = 'summary';
+
+Map<String, String> overviewTabs(Json layout) {
+  final saved = {
+    for (final tab in objects(layout['tabs']))
+      'tab:${tab['id']}': label(tab['title'], 'Dashboard'),
+  };
+  return {
+    summaryTab: 'Summary',
+    if (objects(layout['widgets'])
+        .any((item) => !saved.containsKey('tab:${item['tabId']}')))
+      'dashboard': 'Dashboard',
+    ...saved,
+  };
+}
+
 class Overview extends StatelessWidget {
-  const Overview({required this.client, required this.onActivity, super.key});
+  const Overview({
+    required this.client,
+    required this.onActivity,
+    this.selectedTab = summaryTab,
+    this.onTabChanged,
+    super.key,
+  });
   final GreenhouseClient client;
   final VoidCallback onActivity;
+  final String selectedTab;
+  final ValueChanged<String>? onTabChanged;
 
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
-    return LoadScreen<(List<Json>, Json, Object?)>(
+    return LoadScreen<(List<Json>, Json, Object?)>.body(
       load: () async {
         Json layout = {};
         Object? layoutError;
@@ -39,7 +63,7 @@ class Overview extends StatelessWidget {
         await layoutRequest;
         return (data, layout, layoutError);
       },
-      content: (result, reload) {
+      body: (result, reload) {
         final (data, layout, layoutError) = result;
         final picture = object(data[0]['data']);
         final summary = object(data[1]['data']);
@@ -62,67 +86,149 @@ class Overview extends StatelessWidget {
                   ],
                 ),
               );
-        return [
-          Eyebrow(DateFormat('MMMM yyyy').format(now)),
-          const SizedBox(height: 6),
-          Text(
-            'Your financial picture',
-            style: Theme.of(context).textTheme.headlineLarge,
-          ),
-          const SizedBox(height: 22),
-          ...savedDashboardWidgets(
-            layout: layout,
-            client: client,
-            now: now,
-            defaults: const [
-              {'widgetId': 'net-worth'},
-              {'widgetId': 'month-summary', 'title': 'Cash flow'},
-              {'widgetId': 'recent-transactions', 'title': 'Recent activity'},
-            ],
-            renderTemplate: (definition) {
-              final id = definition['widgetId'];
-              final title = label(definition['title'], '');
-              final config = object(definition['config']);
-              final content = switch (id) {
-                'net-worth' => _NetWorth(client, picture),
-                'month-summary' when config['range'] != 'last-30-days' =>
-                  _CashFlow(summary: summary, month: now),
-                'recent-transactions' => recent(),
-                _ => null,
-              };
-              if (content == null || title.isEmpty) return content;
-              return Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  SectionTitle(
-                    title,
-                    action: id == 'recent-transactions'
-                        ? TextButton(
-                            onPressed: onActivity,
-                            child: const Text('View all'),
-                          )
-                        : null,
-                  ),
-                  content,
-                ],
-              );
-            },
-          ),
-          if (layoutError != null)
-            Panel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const Text('Could not load the dashboard layout.'),
-                  Text(errorMessage(layoutError)),
-                  TextButton(onPressed: reload, child: const Text('Try again')),
-                ],
+        final tabs = overviewTabs(layout);
+        Widget page(String key) {
+          final definitions = key == summaryTab
+              ? const [
+                  {'widgetId': 'net-worth'},
+                  {'widgetId': 'month-summary', 'title': 'Cash flow'},
+                  {
+                    'widgetId': 'recent-transactions',
+                    'title': 'Recent activity',
+                  },
+                ]
+              : [
+                  for (final item in objects(layout['widgets']))
+                    if ((tabs.containsKey('tab:${item['tabId']}')
+                            ? 'tab:${item['tabId']}'
+                            : 'dashboard') ==
+                        key)
+                      item,
+                ];
+          return FinanceList(
+            key: PageStorageKey(key),
+            onRefresh: reload,
+            children: [
+              ...savedDashboardWidgets(
+                layout: {...layout, 'widgets': definitions},
+                client: client,
+                now: now,
+                renderTemplate: (definition) {
+                  final id = definition['widgetId'];
+                  final title = label(definition['title'], '');
+                  final config = object(definition['config']);
+                  final content = switch (id) {
+                    'net-worth' => _NetWorth(client, picture),
+                    'month-summary' when config['range'] != 'last-30-days' =>
+                      _CashFlow(summary: summary, month: now),
+                    'recent-transactions' => recent(),
+                    _ => null,
+                  };
+                  if (content == null || title.isEmpty) return content;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SectionTitle(
+                        title,
+                        action: id == 'recent-transactions'
+                            ? TextButton(
+                                onPressed: onActivity,
+                                child: const Text('View all'),
+                              )
+                            : null,
+                      ),
+                      content,
+                    ],
+                  );
+                },
               ),
-            ),
-        ];
+              if (layoutError != null)
+                Panel(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Text('Could not load the dashboard layout.'),
+                      Text(errorMessage(layoutError)),
+                      TextButton(
+                        onPressed: reload,
+                        child: const Text('Try again'),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          );
+        }
+
+        if (tabs.length == 1) return page(summaryTab);
+        return _OverviewTabs(
+          key: ValueKey((tabs.keys.join('|'), selectedTab)),
+          tabs: tabs,
+          selected: selectedTab,
+          onChanged: onTabChanged,
+          page: page,
+        );
       },
     );
   }
+}
+
+class _OverviewTabs extends StatefulWidget {
+  const _OverviewTabs({
+    required super.key,
+    required this.tabs,
+    required this.selected,
+    required this.onChanged,
+    required this.page,
+  });
+  final Map<String, String> tabs;
+  final String selected;
+  final ValueChanged<String>? onChanged;
+  final Widget Function(String) page;
+
+  @override
+  State<_OverviewTabs> createState() => _OverviewTabsState();
+}
+
+class _OverviewTabsState extends State<_OverviewTabs>
+    with SingleTickerProviderStateMixin {
+  late final controller = TabController(
+    length: widget.tabs.length,
+    vsync: this,
+    initialIndex: widget.tabs.keys
+        .toList()
+        .indexOf(widget.selected)
+        .clamp(0, widget.tabs.length - 1),
+  )..addListener(_changed);
+
+  void _changed() =>
+      widget.onChanged?.call(widget.tabs.keys.elementAt(controller.index));
+
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Column(
+    children: [
+      TabBar(
+        controller: controller,
+        isScrollable: true,
+        tabAlignment: TabAlignment.start,
+        tabs: [
+          for (final title in widget.tabs.values) Tab(text: title, height: 36),
+        ],
+      ),
+      Expanded(
+        child: TabBarView(
+          controller: controller,
+          children: widget.tabs.keys.map(widget.page).toList(),
+        ),
+      ),
+    ],
+  );
 }
 
 class _CashFlow extends StatelessWidget {

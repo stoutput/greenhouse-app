@@ -289,19 +289,27 @@ List<_AdvancedChartMark> _advancedChartMarks(
   } else if (data.kind == 'sankey') {
     if (positive.isEmpty) return [];
     final left = <String, List<_Datum>>{}, right = <String, List<_Datum>>{};
+    // The API orders nodes independently of the category-sorted points.
+    for (final node in data.flowNodes) {
+      (node.source ? left : right)[node.key] = [];
+    }
+    String sourceOf(_Datum row) => row.group.isEmpty ? 'Total' : row.group;
     for (final row in positive) {
-      (left[row.group.isEmpty ? 'Total' : row.group] ??= []).add(row);
+      (left[sourceOf(row)] ??= []).add(row);
       (right[row.key] ??= []).add(row);
     }
+    left.removeWhere((_, rows) => rows.isEmpty);
+    right.removeWhere((_, rows) => rows.isEmpty);
+    final ranks = {for (final (i, key) in right.keys.indexed) key: i};
+    for (final links in left.values) {
+      links.sort((a, b) => ranks[a.key]!.compareTo(ranks[b.key]!));
+    }
+    final maxNodes = math.max(left.length, right.length);
     final total = positive.fold(0.0, (sum, row) => sum + _numeric(row.value)!);
-    final gap = math.min(
-      8.0,
-      size.height / (math.max(left.length, right.length) * 3),
-    );
-    final scale =
-        (size.height - gap * (math.max(left.length, right.length) - 1)) / total;
+    final gap = math.min(8.0, size.height / (maxNodes * 3));
+    final scale = (size.height - gap * (maxNodes - 1)) / total;
     Map<String, double> positions(Map<String, List<_Datum>> nodes) {
-      var y = 0.0;
+      var y = gap * (maxNodes - nodes.length) / 2;
       return {
         for (final entry in nodes.entries)
           entry.key: (() {
@@ -322,8 +330,8 @@ List<_AdvancedChartMark> _advancedChartMarks(
     final leftStart = Map<String, double>.of(leftY),
         rightStart = Map<String, double>.of(rightY);
     final nodeWidth = math.min(10.0, size.width / 8);
-    for (final row in positive) {
-      final source = row.group.isEmpty ? 'Total' : row.group;
+    for (final row in left.values.expand((links) => links)) {
+      final source = sourceOf(row);
       final h = _numeric(row.value)! * scale,
           y1 = leftY[source]!,
           y2 = rightY[row.key]!;

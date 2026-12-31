@@ -437,7 +437,7 @@ void main() {
     );
     await tester.pumpAndSettle();
 
-    expect(find.text('Your financial picture'), findsOneWidget);
+    expect(find.byKey(const ValueKey('growth-trajectory')), findsOneWidget);
     expect(find.text('Assets'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

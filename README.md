@@ -12,7 +12,7 @@ In **Plan**, choose a budget and month to see what’s left for everyday spendin
 
 Swipe up on the bottom navigation bar or tap its handle to see all pages. Touch and hold an icon, then drag it to another position. The first four available pages appear in the collapsed bar. GreenHouse saves the order for this account and instance on this device.
 
-**Overview** shows saved dashboard widgets alongside native widgets. Build and edit your dashboard in GreenHouse web. Tap or hold a chart to show a value, then drag the vertical marker to explore the chart. The recurring calendar shows posted, pending, and expected expenses and deposits by month. An updated GreenHouse server supplies calendar forecasts to both the browser and mobile app.
+In **Overview**, tap a tab or swipe between Summary and your saved dashboard tabs. The app remembers your tab while you visit other pages. Choose your starting page and Overview tab under **Settings → Navigation defaults**. Build and edit your dashboard in GreenHouse web. Tap or hold a chart to show a value, then drag the vertical marker to explore the chart. The recurring calendar shows posted, pending, and expected expenses and deposits by month. An updated GreenHouse server supplies calendar forecasts to both the browser and mobile app.
 
 
 In **Notifications**, use the action on an alert to open its transaction or account. Connection repairs and server administration open in your browser.
